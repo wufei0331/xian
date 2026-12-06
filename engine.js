@@ -129,6 +129,7 @@ window.GameEngine = (() => {
       hadBacklash: Boolean(details.hadBacklash),
       enemyTrump: Boolean(details.enemyTrump),
       playerTrump: Boolean(details.playerTrump),
+      battleAttribution: details.battleAttribution || null,
       reason: details.reason || state.player.deathReason || '身死道消'
     };
   }
@@ -147,6 +148,7 @@ window.GameEngine = (() => {
       const restored = JSON.parse(chosen.snapshot);
       state = restored;
       state.lastDeathReport = null;
+      state.pendingEvent = null;
       migrateSaveState(state);
       historySnapshots = historySnapshots.filter(h => h.year <= state.year);
       rebuildSpatialIndex();
@@ -593,9 +595,42 @@ window.GameEngine = (() => {
     if (state.chronicles.length > GameConfig.MAX_CHRONICLES) state.chronicles.length = GameConfig.MAX_CHRONICLES;
   }
 
-  function addLog(year, category, text) {
-    state.logs.unshift({ year, category, text });
-    if (state.logs.length > GameConfig.MAX_LOGS) state.logs.length = GameConfig.MAX_LOGS;
+  function setPendingEvent(type, payload = {}) {
+    if (!state || !type) return null;
+    state.pendingEvent = { type, payload };
+    saveToStorage();
+    return state.pendingEvent;
+  }
+
+  function getPendingEvent() {
+    return state && state.pendingEvent ? state.pendingEvent : null;
+  }
+
+  function clearPendingEvent(doSave = false) {
+    if (!state) return;
+    state.pendingEvent = null;
+    if (doSave) saveToStorage();
+  }
+
+  function addLog(year, category, text, opts = 'major') {
+    if (!state) return;
+    const isObj = opts && typeof opts === 'object';
+    const silent = isObj ? Boolean(opts.silent) : opts === 'silent';
+    if (silent) return;
+    const importance = isObj ? (opts.importance || 'major') : (opts === 'minor' ? 'minor' : 'major');
+    state.logs.unshift({ year, category, text, minor: importance === 'minor' });
+    if (state.logs.length > GameConfig.MAX_LOGS) {
+      // 优先淘汰最老的 minor 杂讯，为 major 要闻保留至少 200 条配额
+      let majorCount = 0;
+      for (const l of state.logs) { if (!l.minor) majorCount++; }
+      const targetMax = GameConfig.MAX_LOGS;
+      if (majorCount <= targetMax) {
+        for (let i = state.logs.length - 1; i >= 0 && state.logs.length > targetMax; i--) {
+          if (state.logs[i].minor) state.logs.splice(i, 1);
+        }
+      }
+      if (state.logs.length > targetMax) state.logs.length = targetMax;
+    }
   }
 
   function registerKnownName(entity) {
@@ -610,6 +645,22 @@ window.GameEngine = (() => {
     if (live) return live.name;
     const snap = state.knownNames[id];
     return snap ? `${snap}（已故）` : '故人（已故）';
+  }
+
+  function ensureArchivedRelations(p) {
+    if (!p) return { masterIds: [], apprenticeIds: [], spouseIds: [], childIds: [] };
+    if (!p.archivedRelations || typeof p.archivedRelations !== 'object') {
+      p.archivedRelations = { masterIds: [], apprenticeIds: [], spouseIds: [], childIds: [] };
+    }
+    for (const k of ['masterIds', 'apprenticeIds', 'spouseIds', 'childIds']) {
+      if (!Array.isArray(p.archivedRelations[k])) p.archivedRelations[k] = [];
+    }
+    return p.archivedRelations;
+  }
+
+  function getPlayerArchivedRelations() {
+    if (!state || !state.player) return { masterIds: [], apprenticeIds: [], spouseIds: [], childIds: [] };
+    return ensureArchivedRelations(state.player);
   }
 
   function cleanupDeadEntityRefs(deadId) {
@@ -634,6 +685,18 @@ window.GameEngine = (() => {
         deathYear: state.year,
         biography: Array.isArray(deadNpc.biography) ? deadNpc.biography.slice(-10) : []
       };
+    }
+
+    // 归档主角已逝关系（在世槽位释放，历史师徒/道侣/子嗣写入 archivedRelations 供追忆）
+    const p = state.player;
+    if (p) {
+      const arch = ensureArchivedRelations(p);
+      const pushArch = (arr, id) => { if (id && !arr.includes(id)) arr.push(id); };
+      if (p.relations && p.relations.masterId === deadId) pushArch(arch.masterIds, deadId);
+      if (p.relations && Array.isArray(p.relations.apprenticeIds) && p.relations.apprenticeIds.includes(deadId)) pushArch(arch.apprenticeIds, deadId);
+      const spIds = p.relations ? (Array.isArray(p.relations.spouseIds) ? p.relations.spouseIds : (p.relations.spouseId ? [p.relations.spouseId] : [])) : [];
+      if (spIds.includes(deadId)) pushArch(arch.spouseIds, deadId);
+      if (Array.isArray(p.childNpcIds) && p.childNpcIds.includes(deadId)) pushArch(arch.childIds, deadId);
     }
 
     if (state.player.npcBonds && deadId in state.player.npcBonds) delete state.player.npcBonds[deadId];
@@ -985,31 +1048,69 @@ window.GameEngine = (() => {
     return { ok: true, msg: `护山大阵成功升至 <b>Lv.${sect.arrayLevel}/10</b>（守城战力 ${Math.round((1.15 + 0.06 * sect.arrayLevel) * 100)}%，全宗修速 +${(sect.arrayLevel - 1) * 2}%）！` };
   }
 
+  const TILE_ARRAY_TYPES = {
+    xuanwu: { id: 'xuanwu', name: '玄武守御阵', desc: '主防卫：守城/遇袭战力 ×(1.15+0.06×Lv)，满3守军可破高阶境界压制' },
+    sixiang: { id: 'sixiang', name: '四象困杀阵', desc: '主反杀：防卫 ×(1.08+0.04×Lv)，封锁敌遁速逃遁，敌暴击率减半且倍率压制至1.3×，军团败退额外折损1人' },
+    juling: { id: 'juling', name: '聚灵引星阵', desc: '主种田：防卫固定×1.10（不破压制），本格修速+5%×Lv、灵脉灵石产出+20%×Lv' }
+  };
+
+  function getTileArrayTypeMeta(typeId) {
+    return TILE_ARRAY_TYPES[typeId] || TILE_ARRAY_TYPES.xuanwu;
+  }
+
+  function isCombatTileArray(tile) {
+    if (!tile) return false;
+    if (tile.type === 'sect') return true;
+    const lv = Math.max(0, tile.arrayLevel || 0);
+    if (lv <= 0) return false;
+    const at = tile.arrayType || 'xuanwu';
+    return at === 'xuanwu' || at === 'sixiang';
+  }
+
   function getTileArrayUpgradeInfo(regionId, tileIndex) {
     const tile = getTile(regionId, tileIndex);
     const rCfg = getRegionConfig(regionId);
-    if (!tile || !rCfg) return { canUpgrade: false, reason: '地块无效', cost: 0, curLevel: 0, maxLevel: 0 };
+    if (!tile || !rCfg) return { canUpgrade: false, reason: '地块无效', cost: 0, curLevel: 0, level: 0, maxLevel: 0 };
     const rTier = rCfg.regionTier || 1;
     const lv = Math.max(0, tile.arrayLevel || 0);
+    const arrayType = lv > 0 ? (tile.arrayType || 'xuanwu') : null;
+    const meta = arrayType ? getTileArrayTypeMeta(arrayType) : null;
     if (tile.type === 'sect') {
       const sect = getSect(tile.sectId);
       const sLv = sect ? Math.max(1, sect.arrayLevel || 1) : 1;
-      return { canUpgrade: sLv < 10, isSectHome: true, curLevel: sLv, maxLevel: 10, label: sect && sect.arrayShattered ? '山门大阵(已碎)' : `山门大阵 Lv.${sLv}`, cost: sect ? getArrayUpgradeCost(sect) : 0 };
+      return {
+        canUpgrade: sLv < 10, isSectHome: true, curLevel: sLv, level: sLv, nextLevel: sLv + 1, maxLevel: 10,
+        arrayType: 'sect', arrayTypeName: '护山大阵',
+        label: sect && sect.arrayShattered ? '山门大阵(已碎)' : `山门大阵 Lv.${sLv}`,
+        cost: sect ? getArrayUpgradeCost(sect) : 0
+      };
     }
     if (tile.type === 'vein') {
-      if (lv >= 5) return { canUpgrade: false, reason: '灵脉守御大阵已达 5 级上限', curLevel: lv, maxLevel: 5, label: '灵脉守御阵 Lv.5', cost: 0 };
+      const typeName = meta ? meta.name : '未定阵基';
+      if (lv >= 5) return { canUpgrade: false, reason: `${typeName}已达 5 级上限`, curLevel: lv, level: lv, nextLevel: 5, maxLevel: 5, arrayType, arrayTypeName: typeName, label: `${typeName} Lv.5`, cost: 0 };
       const cost = Math.round(2500 * Math.pow(1.8, lv) * rTier);
-      return { canUpgrade: true, curLevel: lv, maxLevel: 5, label: lv > 0 ? `灵脉守御阵 Lv.${lv}` : '尚未布阵', nextLabel: `灵脉守御阵 Lv.${lv + 1}`, cost };
+      return {
+        canUpgrade: true, curLevel: lv, level: lv, nextLevel: lv + 1, maxLevel: 5,
+        arrayType, arrayTypeName: typeName,
+        label: lv > 0 ? `${typeName} Lv.${lv}` : '尚未布阵',
+        nextLabel: lv > 0 ? `${typeName} Lv.${lv + 1}` : '选择阵型布阵 Lv.1',
+        cost
+      };
     }
     if (tile.type === 'wild') {
-      if (lv >= 1) return { canUpgrade: false, reason: '荒野警戒哨塔已达上限（1级）', curLevel: lv, maxLevel: 1, label: '警戒哨塔 Lv.1', cost: 0 };
+      const typeName = meta ? meta.name : '警戒哨塔';
+      if (lv >= 1) return { canUpgrade: false, reason: `荒野${typeName}已达上限（1级）`, curLevel: lv, level: lv, nextLevel: 1, maxLevel: 1, arrayType, arrayTypeName: typeName, label: `${typeName} Lv.1`, cost: 0 };
       const cost = Math.round(1500 * rTier);
-      return { canUpgrade: true, curLevel: 0, maxLevel: 1, label: '无防御工事', nextLabel: '警戒哨塔 Lv.1', cost };
+      return {
+        canUpgrade: true, curLevel: 0, level: 0, nextLevel: 1, maxLevel: 1,
+        arrayType: null, arrayTypeName: '无防御工事',
+        label: '无防御工事', nextLabel: '修筑阵基/哨塔 Lv.1', cost
+      };
     }
-    return { canUpgrade: false, reason: '仅可对已占领的灵脉或荒野修筑守御阵/哨塔', curLevel: 0, maxLevel: 0, cost: 0 };
+    return { canUpgrade: false, reason: '仅可对已占领的灵脉或荒野修筑守御阵/哨塔', curLevel: 0, level: 0, maxLevel: 0, cost: 0 };
   }
 
-  function upgradeTileArray(regionId, tileIndex) {
+  function upgradeTileArray(regionId, tileIndex, chosenType = null) {
     const p = state.player;
     if (!p.alive || !p.sectId || p.role !== '掌门') {
       return { ok: false, msg: '仅本宗掌门可耗费国库底蕴修筑或升级领地法阵！' };
@@ -1021,15 +1122,20 @@ window.GameEngine = (() => {
     if (tile.type === 'sect') return upgradeSectArray(sect.id, false);
     const info = getTileArrayUpgradeInfo(regionId, tileIndex);
     if (!info.canUpgrade) return { ok: false, msg: info.reason };
+    const finalType = info.curLevel === 0
+      ? (TILE_ARRAY_TYPES[chosenType] ? chosenType : 'xuanwu')
+      : (tile.arrayType || 'xuanwu');
+    const meta = getTileArrayTypeMeta(finalType);
     if (sect.treasury < info.cost) {
-      return { ok: false, msg: `宗门底蕴不足（修筑【${info.nextLabel}】需 ${GameUtils.formatNumber(info.cost)} 灵石，当前 ${GameUtils.formatNumber(sect.treasury)}）！` };
+      return { ok: false, msg: `宗门底蕴不足（修筑【${meta.name} Lv.${info.nextLevel}】需 ${GameUtils.formatNumber(info.cost)} 灵石，当前 ${GameUtils.formatNumber(sect.treasury)}）！` };
     }
     sect.treasury -= info.cost;
+    tile.arrayType = finalType;
     tile.arrayLevel = info.curLevel + 1;
-    const mult = 1.15 + 0.06 * tile.arrayLevel;
-    addLog(state.year, 'sect', `【领地布阵】${sect.name}耗费 ${GameUtils.formatNumber(info.cost)} 底蕴，在${getRegionConfig(regionId).name}·【${tile.name}】建成【${info.nextLabel}】（守城战力 ×${mult.toFixed(2)}）！`);
+    const mult = getTileArrayMultiplier(tile, sect);
+    addLog(state.year, 'sect', `【领地布阵】${sect.name}耗费 ${GameUtils.formatNumber(info.cost)} 底蕴，在${getRegionConfig(regionId).name}·【${tile.name}】建成【${meta.name} Lv.${tile.arrayLevel}】（防卫 ×${mult.toFixed(2)}）！`);
     saveToStorage();
-    return { ok: true, msg: `耗费 <b>${GameUtils.formatNumber(info.cost)} 底蕴</b>建成 <b>${info.nextLabel}</b>（当前守御倍率 ×${mult.toFixed(2)}）！` };
+    return { ok: true, msg: `耗费 <b>${GameUtils.formatNumber(info.cost)} 底蕴</b>建成 <b>${meta.name} Lv.${tile.arrayLevel}</b>（防卫倍率 ×${mult.toFixed(2)}）！` };
   }
 
   function getTileArrayMultiplier(tile, sect = null) {
@@ -1041,7 +1147,11 @@ window.GameEngine = (() => {
       return Number((1.15 + 0.06 * lv).toFixed(2));
     }
     const tLv = Math.max(0, tile.arrayLevel || 0);
-    return tLv > 0 ? Number((1.15 + 0.06 * tLv).toFixed(2)) : 1.0;
+    if (tLv <= 0) return 1.0;
+    const aType = tile.arrayType || 'xuanwu';
+    if (aType === 'sixiang') return Number((1.08 + 0.04 * tLv).toFixed(2));
+    if (aType === 'juling') return 1.10;
+    return Number((1.15 + 0.06 * tLv).toFixed(2));
   }
 
   function getTileVeinUpgradeInfo(regionId, tileIndex) {
@@ -1113,7 +1223,10 @@ window.GameEngine = (() => {
       } else if (o.tile.type === 'vein') {
         veinCount++;
         const effMult = Math.min(tierMult, regMult);
-        rawYield += 240 * declScale * (o.tile.veinMult || 1.0) * effMult;
+        const julingMult = (o.tile.arrayLevel > 0 && (o.tile.arrayType || 'xuanwu') === 'juling')
+          ? (1 + 0.20 * o.tile.arrayLevel)
+          : 1.0;
+        rawYield += 240 * declScale * (o.tile.veinMult || 1.0) * effMult * julingMult;
       } else {
         wildCount++;
         const effMult = Math.min(tierMult, regMult);
@@ -1409,7 +1522,7 @@ window.GameEngine = (() => {
     }
     state.marketStock = stock;
     state.lastMarketRefreshYear = state.year;
-    if (!silent) addLog(state.year, 'sect', `【珍宝阁上新】四大洲坊市珍宝阁十年期满，新到一批凡/灵品功法与本命法宝！`);
+    if (!silent) addLog(state.year, 'sect', `【珍宝阁上新】四大洲坊市珍宝阁十年期满，新到一批凡/灵品功法与本命法宝！`, 'minor');
   }
 
   function getPojingKeyForRealm(realmIndex) {
@@ -1456,32 +1569,150 @@ window.GameEngine = (() => {
     };
   }
 
-  function calcCombatPower(entity) {
+  function getCombatBreakdown(entity) {
+    if (!entity) return null;
     const realm = GameConfig.REALMS[entity.realmIndex];
     const sub = GameConfig.SUB_STAGES[entity.subStage];
     const sect = entity.sectId ? getSect(entity.sectId) : null;
     const sectMult = sect ? sect.combatMult : 1.0;
     const rootMult = entity.spiritRoot ? entity.spiritRoot.combatMult : 1.0;
 
-    const basePower = realm.basePower * sub.mult * entity.physique * sectMult * rootMult;
-    const gongfaMatchBonus = (entity.gongfa && isItemElementMatched(entity, entity.gongfa)) ? 0.15 : 0;
+    const baseCore = realm.basePower * sub.mult * entity.physique * sectMult * rootMult;
+    const gongfaMatched = Boolean(entity.gongfa && isItemElementMatched(entity, entity.gongfa));
+    const gongfaMatchBonus = gongfaMatched ? 0.15 : 0;
     let gongfaBonus = 0;
+    let gongfaGap = 0;
     if (entity.gongfa) {
-      const gfGap = getGongfaTierGap(entity, entity.gongfa);
-      const gfCombat = gfGap >= 1 ? entity.gongfa.combatBonus * 0.50 : entity.gongfa.combatBonus;
+      gongfaGap = getGongfaTierGap(entity, entity.gongfa);
+      const gfCombat = gongfaGap >= 1 ? entity.gongfa.combatBonus * 0.50 : entity.gongfa.combatBonus;
       gongfaBonus = gfCombat + gongfaMatchBonus;
     }
     let fabaoBonus = 0;
+    let fabaoGap = 0;
+    let fabaoZeroed = false;
+    const fabaoMatched = Boolean(entity.fabao && isItemElementMatched(entity, entity.fabao));
     if (entity.fabao) {
-      const gap = getFabaoTierGap(entity, entity.fabao);
-      const fbMatchBonus = isItemElementMatched(entity, entity.fabao) ? 0.15 : 0;
-      if (gap === 0) fabaoBonus = entity.fabao.combatBonus + fbMatchBonus;
-      else if (gap === 1) fabaoBonus = entity.fabao.combatBonus * 0.50 + fbMatchBonus;
-      else fabaoBonus = (entity.injuredYears || 0) > 0 ? 0 : (entity.fabao.combatBonus * 0.80 + fbMatchBonus);
+      fabaoGap = getFabaoTierGap(entity, entity.fabao);
+      const fbMatchBonus = fabaoMatched ? 0.15 : 0;
+      if (fabaoGap === 0) fabaoBonus = entity.fabao.combatBonus + fbMatchBonus;
+      else if (fabaoGap === 1) fabaoBonus = entity.fabao.combatBonus * 0.50 + fbMatchBonus;
+      else {
+        if ((entity.injuredYears || 0) > 0) { fabaoBonus = 0; fabaoZeroed = true; }
+        else fabaoBonus = entity.fabao.combatBonus * 0.80 + fbMatchBonus;
+      }
     }
     const injuryMult = (entity.injuredYears || 0) > 0 ? 0.5 : 1.0;
     const exclMult = (entity.realmExclusionYears || 0) > 0 ? 0.90 : 1.0;
-    return Math.max(1, Math.round(basePower * (1 + gongfaBonus + fabaoBonus) * injuryMult * exclMult));
+    const finalVal = Math.max(1, Math.round(baseCore * (1 + gongfaBonus + fabaoBonus) * injuryMult * exclMult));
+    const critChance = (entity.fabao && entity.fabao.affix && entity.fabao.affix.id === 'crit_double') ? 0.20 : 0.10;
+    return {
+      name: entity.name,
+      realmText: GameUtils.formatRealm(entity.realmIndex, entity.subStage),
+      baseCore: Math.round(baseCore),
+      physique: entity.physique,
+      sectMult,
+      rootMult,
+      gongfaPct: Math.round(gongfaBonus * 100),
+      gongfaGap,
+      gongfaMatched,
+      fabaoPct: Math.round(fabaoBonus * 100),
+      fabaoGap,
+      fabaoZeroed,
+      fabaoMatched,
+      injuryMult,
+      exclMult,
+      critChance,
+      power: finalVal
+    };
+  }
+
+  function calcCombatPower(entity) {
+    const bd = getCombatBreakdown(entity);
+    return bd ? bd.power : 1;
+  }
+
+  function computePlayerYearlyEconomyAndCult(activityMode = 'seclusion') {
+    const p = state && state.player;
+    if (!p) return { stoneIncome: 0, caveCost: 0, upkeepCost: 0, netStones: 0, expGain: 0, canCultivate: false, pausedBottleneck: false, julingBonusPct: 0 };
+    const effMode = activityMode;
+    const playerSect = p.sectId ? getSect(p.sectId) : null;
+    let stoneIncome = GameConfig.ROGUE_INCOME_BY_REALM[p.realmIndex] || 0;
+    if (playerSect && playerSect.alive) {
+      const econ = getSectEconomyBreakdown(playerSect.id);
+      if (econ.memberDividends && econ.memberDividends.player !== undefined) stoneIncome = econ.memberDividends.player;
+      else if (p.role === '掌门') stoneIncome = econ.leaderDividend;
+      else if (p.role === '太上长老') stoneIncome = econ.grandElderDividendEach;
+      else if (p.role === '长老') stoneIncome = econ.elderDividendEach;
+      else if (playerSect.saintChildId === 'player') stoneIncome = econ.saintDividend;
+      else stoneIncome = econ.actualPerDisciple;
+    }
+
+    let caveCost = 0;
+    let caveRentalMult = 1.0;
+    if (p.caveRental) {
+      caveCost = p.caveRental.yearlyCost || getCaveRentCost(p.caveRental.tier);
+      if (p.regionId === p.caveRental.regionId && p.tileIndex === p.caveRental.tileIndex) {
+        caveRentalMult = p.caveRental.mult || 1.2;
+      }
+    }
+
+    const cultModeEff = effMode === 'seclusion' ? 1.0 : (effMode === 'idle' ? 0.10 : (effMode === 'travel' ? 0.05 : 0));
+    const upkeepModeMult = effMode === 'seclusion' ? 1.0 : (effMode === 'idle' ? 0.15 : 0);
+    const upkeepInfo = getPlayerUpkeepInfo();
+    const upkeepCost = (p.subStage < 3 && cultModeEff > 0 && p.realmIndex >= 1) ? Math.round(upkeepInfo.actual * upkeepModeMult) : 0;
+
+    let expGain = 0;
+    let julingBonusPct = 0;
+    const curTile = getTile(p.regionId, p.tileIndex);
+    if (curTile && curTile.owner && curTile.arrayLevel > 0 && (curTile.arrayType || 'xuanwu') === 'juling') {
+      const isFriendlyTile = curTile.owner === p.sectId ||
+        (p.sectId && (isVassalOrSuzerain(p.sectId, curTile.owner) || getSectRelation(p.sectId, curTile.owner) === '同盟'));
+      if (isFriendlyTile) julingBonusPct = curTile.arrayLevel * 5;
+    }
+
+    if (p.subStage < 3 && cultModeEff > 0) {
+      const pRegion = getRegionConfig(p.regionId);
+      const pTerr = playerSect ? getSectTerritoryBonuses(playerSect.id) : null;
+      const pHall = playerSect ? getSectHallBonuses(playerSect) : null;
+      const arrayCultMult = (playerSect && !playerSect.arrayShattered) ? (1 + (Math.max(1, playerSect.arrayLevel || 1) - 1) * 0.02) : 1.0;
+      const sectCultMult = (playerSect && !playerSect.fiscalDeficit)
+        ? (playerSect.cultSpeedMult * (1 + pTerr.cultBonus + (pHall ? pHall.yanwuCultBonus : 0)) * arrayCultMult)
+        : 1.0;
+      const rootCultMult = p.spiritRoot ? p.spiritRoot.cultMult : 1.0;
+      const gfGap = p.gongfa ? getGongfaTierGap(p, p.gongfa) : 0;
+      const gongfaElemBonus = (p.gongfa && isItemElementMatched(p, p.gongfa)) ? 0.20 : 0;
+      const gongfaCultBase = p.gongfa ? (gfGap >= 1 ? p.gongfa.cultBonus * 0.50 : p.gongfa.cultBonus) : 0;
+      const gongfaCultMult = p.gongfa ? (1 + gongfaCultBase + gongfaElemBonus) : 1.0;
+      const masterNpc = p.relations.masterId ? getNpcById(p.relations.masterId) : null;
+      const masterBonus = (masterNpc && masterNpc.realmIndex > p.realmIndex) ? 0.12 : 0;
+      const aliveSpouses = (p.relations.spouseIds && p.relations.spouseIds.length > 0 ? p.relations.spouseIds : (p.relations.spouseId ? [p.relations.spouseId] : []))
+        .filter(id => Boolean(getNpcById(id)));
+      const spouseBonus = aliveSpouses.length > 0 ? Math.min(0.30, 0.15 + (aliveSpouses.length - 1) * 0.04) : 0;
+      const regCultMult = upkeepInfo ? upkeepInfo.cultRegionMult : 1.0;
+      const saintMult = (playerSect && playerSect.saintChildId === 'player') ? 1.20 : 1.0;
+      const exclMult = (p.realmExclusionYears || 0) > 0 ? 0.80 : 1.0;
+      const julingMult = 1 + julingBonusPct / 100;
+      const rawMult = rootCultMult * sectCultMult * gongfaCultMult * (1 + masterBonus + spouseBonus) * regCultMult * caveRentalMult * saintMult * julingMult;
+      const effMult = rawMult <= 5.5 ? rawMult : Math.min(8.0, 5.5 + (rawMult - 5.5) * 0.25);
+      const auraMult = (pRegion && pRegion.inDecline) ? 0.65 : 1.0;
+      const rogueLowTierMult = (!playerSect && p.realmIndex >= 2 && pRegion && pRegion.regionTier === 1) ? 0.50 : 1.0;
+      const baseGain = Math.round(10 * Math.pow(1.20, p.realmIndex));
+      expGain = Math.max(1, Math.round(baseGain * effMult * auraMult * rogueLowTierMult * cultModeEff * exclMult));
+    }
+
+    return {
+      stoneIncome,
+      caveCost,
+      upkeepCost,
+      netStones: stoneIncome - caveCost - upkeepCost,
+      expGain,
+      pausedBottleneck: p.subStage >= 3,
+      julingBonusPct
+    };
+  }
+
+  function getPlayerYearlyProjection() {
+    return computePlayerYearlyEconomyAndCult('seclusion');
   }
 
   function getBreakthroughGateCheck(player = state && state.player) {
@@ -1897,6 +2128,7 @@ window.GameEngine = (() => {
         lastMentorTeachYear: 0, teachCountThisYear: 0, lastDoubleCultYear: 0, lastMasterGuardYear: -100,
         unlockedIntel: {}, npcBonds: {},
         relations: { masterId: null, apprenticeIds: [], spouseId: null, spouseIds: [], enemyIds: [] },
+        archivedRelations: { masterIds: [], apprenticeIds: [], spouseIds: [], childIds: [] },
         biography: [],
         fatedRivalId: null,
         nemesisCooldown: 0,
@@ -1910,7 +2142,7 @@ window.GameEngine = (() => {
       sects, regions, sectRelations: {}, militaryAccess: {}, expeditions: [],
       rogueTasks: [], lastRogueTaskYear: 0,
       npcs: [], rogueNpcs: [], knownNames: {}, memorialArchive: {},
-      logs: [], chronicles: [], recentWarReports: [], lastDeathReport: null,
+      logs: [], chronicles: [], recentWarReports: [], lastDeathReport: null, pendingEvent: null,
       marketStock: [], lastMarketRefreshYear: 1, recentAdventures: [],
       sectTasks: [], lastTaskRefreshYear: 0,
       viewRegionId: startRegionId, selectedTileIndex: startTileIdx
@@ -2172,6 +2404,7 @@ window.GameEngine = (() => {
     if (targetRegionId === p.regionId) return { ok: false, msg: '你当前已在该大洲之内。' };
     const targetCfg = getRegionConfig(targetRegionId);
     if (!targetCfg) return { ok: false, msg: '目标大洲无效。' };
+    if (mode === 'auto') mode = p.realmIndex <= 1 ? 'boat' : 'array';
 
     if (mode === 'boat') {
       const boatCost = getCrossRegionCost(targetRegionId, 'boat');
@@ -3431,14 +3664,14 @@ window.GameEngine = (() => {
     return { ok: true, msg: `3 枚洗髓残片灵光合一，成功炼成 <b>【洗髓灵液 / 补天丹】×1</b>！` };
   }
 
-  function getCallForHelpCandidates(enemyId = null) {
+  function getCallForHelpCandidates(enemyId = null, excludeIds = null) {
     if (!state || !state.player || !state.player.alive) return [];
     const p = state.player;
     const compSet = new Set(p.companionIds || []);
     const spouseSet = new Set(p.relations.spouseIds || (p.relations.spouseId ? [p.relations.spouseId] : []));
     const appSet = new Set(p.relations.apprenticeIds || []);
     return [...state.npcs, ...state.rogueNpcs].filter(n => {
-      if (!n || n.id === enemyId || compSet.has(n.id)) return false;
+      if (!n || n.id === enemyId || compSet.has(n.id) || (excludeIds && excludeIds.has(n.id))) return false;
       if (n.regionId !== p.regionId || n.isSecludedAncestor || n.status === '秘境中' || (n.injuredYears || 0) > 0) return false;
       if (n.realmIndex - p.realmIndex > 2) return false;
       if ((n.relations && n.relations.enemyIds && n.relations.enemyIds.includes('player')) || (p.relations.enemyIds || []).includes(n.id)) return false;
@@ -3456,30 +3689,124 @@ window.GameEngine = (() => {
   function resolveDuel(attacker, defender, isLethal, options = {}) {
     const atkWasInjured = (attacker.injuredYears || 0) > 0;
     const defWasInjured = (defender.injuredYears || 0) > 0;
+    const atkBD = getCombatBreakdown(attacker);
+    const defBD = getCombatBreakdown(defender);
     const atkComp = attacker.isPlayer ? getCompanionCombatSummary(attacker) : { bonus: 0, activeCompanions: [], passiveMasters: [] };
     const defComp = defender.isPlayer ? getCompanionCombatSummary(defender) : { bonus: 0, activeCompanions: [], passiveMasters: [] };
-    let atkBase = calcCombatPower(attacker) + atkComp.bonus;
+    let atkBase = (atkBD ? atkBD.power : calcCombatPower(attacker)) + atkComp.bonus;
     let defBase = (options && options.jointDefenseOverride)
       ? Math.max(1, options.jointDefenseOverride.jointPower)
-      : (calcCombatPower(defender) + defComp.bonus);
-    if (attacker._tempCombatMult) atkBase = Math.round(atkBase * attacker._tempCombatMult);
-    if (defender._tempCombatMult) defBase = Math.round(defBase * defender._tempCombatMult);
+      : ((defBD ? defBD.power : calcCombatPower(defender)) + defComp.bonus);
+
+    let atkTempMult = 1.0;
+    let defTempMult = 1.0;
+    if (attacker._tempCombatMult) { atkTempMult = attacker._tempCombatMult; atkBase = Math.round(atkBase * attacker._tempCombatMult); }
+    if (defender._tempCombatMult) { defTempMult = defender._tempCombatMult; defBase = Math.round(defBase * defender._tempCombatMult); }
+
     const affixNotes = [];
+    const playerSide = attacker.isPlayer ? 'atk' : (defender.isPlayer ? 'def' : null);
+    const pObj = state.player;
+    const enemyEntity = playerSide === 'atk' ? defender : (playerSide === 'def' ? attacker : null);
+
+    // 事前神识虚报对比（记录战前是否已探明）
+    const preBattleIntelKnown = Boolean(enemyEntity && pObj && pObj.unlockedIntel && pObj.unlockedIntel[enemyEntity.id]);
+    const preBattleEstimate = (enemyEntity && pObj && !preBattleIntelKnown) ? estimateCombatThreat(pObj, enemyEntity) : null;
+
     if (options && options.jointDefenseOverride) {
       const jd = options.jointDefenseOverride;
       affixNotes.push(`【大阵群殴合击】${jd.count} 名守军结成${jd.arrayMult > 1 ? `（法阵 ×${jd.arrayMult} 加持）` : ''}合击战阵迎敌，合击总战力达 <b>${GameUtils.formatNumber(defBase)}</b>！`);
     }
 
-    // 等比收敛【传音玉简 · 一呼百应】生死驰援系统
+    // 联手救援（同阶/高1阶故人伤残参战 60%~70%）
+    const excludeCallHelpIds = new Set();
+    let rescueAllyInfo = null;
+    if (options && options.rescueAlly && options.rescueAlly.npc && playerSide) {
+      const ra = options.rescueAlly;
+      excludeCallHelpIds.add(ra.npc.id);
+      if (playerSide === 'atk') atkBase += ra.contrib;
+      else defBase += ra.contrib;
+      rescueAllyInfo = { id: ra.npc.id, name: ra.npc.name, contrib: ra.contrib, ratioPct: ra.ratioPct || 65 };
+      affixNotes.push(`🤝 <b>【并肩迎敌】</b>负伤故人「${ra.npc.name}」强撑战力（${rescueAllyInfo.ratioPct}%）与你联手御敌（助战 +${GameUtils.formatNumber(ra.contrib)}）！`);
+    }
+
+    // 白名单本土防卫：仅限被动御敌/救援/追杀/伏击显式传 allowHomeDefense: true，且严禁围殴同门/盟友
+    let homeDefenseDetail = null;
+    let effectiveIgnoreSuppression = Boolean(options && options.ignoreRealmSuppression);
+    let suppressEnemyEscape = false;
+    let enemyCritChanceScale = 1.0;
+    let enemyCritMult = 1.8;
+
+    if (isLethal && options && options.allowHomeDefense === true && playerSide && !(options && options.jointDefenseOverride) && pObj && enemyEntity) {
+      const curTile = getTile(pObj.regionId, pObj.tileIndex);
+      const ownerSect = curTile && curTile.owner ? getSect(curTile.owner) : null;
+      if (curTile && ownerSect && ownerSect.alive) {
+        const isFriendlyTile =
+          ownerSect.id === pObj.sectId ||
+          ownerSect.suzerainId === 'player' ||
+          (pObj.sectId && (isVassalOrSuzerain(pObj.sectId, ownerSect.id) || getSectRelation(pObj.sectId, ownerSect.id) === '同盟'));
+        const isEnemyFriendly = Boolean(
+          enemyEntity.sectId &&
+          (enemyEntity.sectId === ownerSect.id ||
+           isVassalOrSuzerain(ownerSect.id, enemyEntity.sectId) ||
+           getSectRelation(ownerSect.id, enemyEntity.sectId) === '同盟')
+        );
+        if (isFriendlyTile && !isEnemyFriendly) {
+          const jd = computeJointDefenseAtTile(pObj.regionId, pObj.tileIndex, ownerSect.id, enemyEntity.realmIndex, enemyEntity);
+          const filteredDefs = jd.defenders.filter(d => d.id !== enemyEntity.id);
+          for (const d of filteredDefs) excludeCallHelpIds.add(d.id);
+          const arrayMult = jd.arrayMult || 1.0;
+          const playerPersonalBase = playerSide === 'atk' ? atkBase : defBase;
+          const boostedPlayer = Math.round(playerPersonalBase * arrayMult);
+          const totalHomePower = boostedPlayer + jd.jointPower;
+          if (playerSide === 'atk') atkBase = totalHomePower;
+          else defBase = totalHomePower;
+
+          const combatArr = isCombatTileArray(curTile);
+          const brokeSuppression = Boolean(combatArr && jd.count >= 3 && arrayMult > 1.0);
+          if (brokeSuppression) effectiveIgnoreSuppression = true;
+
+          const arrType = curTile.type === 'sect' ? 'sect' : ((curTile.arrayLevel || 0) > 0 ? (curTile.arrayType || 'xuanwu') : null);
+          const arrName = curTile.type === 'sect'
+            ? `${ownerSect.name}护山大阵 Lv.${ownerSect.arrayLevel || 1}`
+            : ((curTile.arrayLevel || 0) > 0 ? `${getTileArrayTypeMeta(arrType).name} Lv.${curTile.arrayLevel}` : '无领地法阵');
+          if (arrType === 'sixiang') {
+            suppressEnemyEscape = true;
+            enemyCritChanceScale = 0.5;
+            enemyCritMult = 1.3;
+          }
+          homeDefenseDetail = {
+            ownerSectId: ownerSect.id,
+            ownerSectName: ownerSect.name,
+            tileName: curTile.name,
+            arrayType: arrType,
+            arrayName: arrName,
+            arrayMult,
+            defenderCount: jd.count,
+            defenderNames: filteredDefs.slice(0, 6).map(d => ({ id: d.id, name: d.name, realmText: GameUtils.formatRealm(d.realmIndex, d.subStage) })),
+            jointPower: jd.jointPower,
+            playerBoostedPower: boostedPlayer,
+            brokeSuppression
+          };
+          affixNotes.push(
+            `🏯 <b>【本土护宗大阵】</b>身处${ownerSect.name}地界「${curTile.name}」（${arrName} ×${arrayMult.toFixed(2)}），` +
+            `${jd.count > 0 ? `${jd.count} 名守军齐出合击（+${GameUtils.formatNumber(jd.jointPower)}），` : '大阵灵光护体，'}` +
+            `我方战阵总战力跃升至 <b>${GameUtils.formatNumber(totalHomePower)}</b>` +
+            `${brokeSuppression ? '（<b>守军 ≥3 且据战斗大阵，已剥夺敌方高阶境界压制！</b>）' : ''}` +
+            `${arrType === 'sixiang' ? '（<b>四象困杀阵：封锁敌方遁逃，压制底牌率减半、暴击倍率压制至 1.3×！</b>）' : ''}！`
+          );
+        }
+      }
+    }
+
+    // 等比收敛【传音玉简 · 一呼百应】生死驰援系统（排除已在本土守军池内的友军防重复计战）
     const callHelpList = [];
-    if (isLethal && (attacker.isPlayer || defender.isPlayer)) {
-      const pObj = state.player;
+    if (isLethal && playerSide) {
       const pIsAtk = attacker.isPlayer;
       const enemy = pIsAtk ? defender : attacker;
       const pPreBase = pIsAtk ? atkBase : defBase;
       const ePreBase = pIsAtk ? defBase : atkBase;
       if (pPreBase < ePreBase && (state.year - (pObj.lastCallHelpYear || -20)) >= 8) {
-        const cands = getCallForHelpCandidates(enemy ? enemy.id : null);
+        const cands = getCallForHelpCandidates(enemy ? enemy.id : null, excludeCallHelpIds);
         const spouseSet = new Set(pObj.relations.spouseIds || (pObj.relations.spouseId ? [pObj.relations.spouseId] : []));
         const appSet = new Set(pObj.relations.apprenticeIds || []);
         const responders = cands.filter(ally => {
@@ -3504,10 +3831,16 @@ window.GameEngine = (() => {
     }
 
     const atkRoll = GameUtils.randFloat(0.85, 1.15), defRoll = GameUtils.randFloat(0.85, 1.15);
-    const atkTrump = Math.random() < (attacker.fabao && attacker.fabao.affix.id === 'crit_double' ? 0.20 : 0.10);
-    const defTrump = Math.random() < (defender.fabao && defender.fabao.affix.id === 'crit_double' ? 0.20 : 0.10);
-    const atkFinal = Math.round(atkBase * atkRoll * (atkTrump ? 1.8 : 1.0));
-    const defFinal = Math.round(defBase * defRoll * (defTrump ? 1.8 : 1.0));
+    const atkCritBase = (attacker.fabao && attacker.fabao.affix.id === 'crit_double') ? 0.20 : 0.10;
+    const defCritBase = (defender.fabao && defender.fabao.affix.id === 'crit_double') ? 0.20 : 0.10;
+    const atkCritRate = (playerSide === 'def') ? atkCritBase * enemyCritChanceScale : atkCritBase;
+    const defCritRate = (playerSide === 'atk') ? defCritBase * enemyCritChanceScale : defCritBase;
+    const atkCritMultVal = (playerSide === 'def') ? enemyCritMult : 1.8;
+    const defCritMultVal = (playerSide === 'atk') ? enemyCritMult : 1.8;
+    const atkTrump = Math.random() < atkCritRate;
+    const defTrump = Math.random() < defCritRate;
+    const atkFinal = Math.round(atkBase * atkRoll * (atkTrump ? atkCritMultVal : 1.0));
+    const defFinal = Math.round(defBase * defRoll * (defTrump ? defCritMultVal : 1.0));
     const realmDiff = attacker.realmIndex - defender.realmIndex;
 
     let winner = null, loser = null, outcomeType = '', summary = '';
@@ -3518,17 +3851,25 @@ window.GameEngine = (() => {
       affixNotes.push(`防御方同道助阵：${defComp.activeCompanions.map(c => `${c.npc.name}(+${GameUtils.formatNumber(c.contrib)})`).join('、')}！`);
     }
 
-    if (!(options && options.ignoreRealmSuppression) && realmDiff < -1) {
+    let suppressionNote = '';
+    if (!effectiveIgnoreSuppression && realmDiff < -1) {
       winner = defender; loser = attacker;
+      suppressionNote = `跨 ${Math.abs(realmDiff)} 阶绝对境界压制（${defender.name}高阶碾压 ${attacker.name}）`;
       if (atkFinal >= defFinal) { outcomeType = 'suppressed_escape'; applyInjury(attacker, 2); summary = `${attacker.name}底牌尽出仍无法跨越境界鸿沟，【重伤惨逃】！`; }
       else if (isLethal) { outcomeType = attacker.isPlayer ? 'player_dead' : 'killed'; summary = `境界压制下，${attacker.name}不敌${defender.name}，危在旦夕！`; }
       else { outcomeType = 'normal_win'; summary = `切磋中${attacker.name}败于${defender.name}手下。`; }
-    } else if (!(options && options.ignoreRealmSuppression) && realmDiff > 1) {
+    } else if (!effectiveIgnoreSuppression && realmDiff > 1) {
       winner = attacker; loser = defender;
+      suppressionNote = `跨 ${realmDiff} 阶绝对境界压制（${attacker.name}高阶碾压 ${defender.name}）`;
       if (defFinal > atkFinal) { outcomeType = 'suppressed_escape'; applyInjury(defender, 2); summary = `${defender.name}临危爆发未能反杀，【重伤惨逃】！`; }
       else if (isLethal) { outcomeType = defender.isPlayer ? 'player_dead' : 'killed'; summary = `${attacker.name}以绝对境界碾压，欲斩杀${defender.name}！`; }
       else { outcomeType = 'normal_win'; summary = `切磋中${attacker.name}轻松击败${defender.name}。`; }
     } else {
+      if (effectiveIgnoreSuppression && Math.abs(realmDiff) > 1) {
+        suppressionNote = (homeDefenseDetail && homeDefenseDetail.brokeSuppression)
+          ? '守军 ≥3 人且依托战斗大阵，高阶境界压制已剥夺！'
+          : (options && options.jointDefenseOverride ? '敌方据大阵且守军 ≥3 人，已剥夺你的高阶境界压制！' : '大阵破除境界压制');
+      }
       if (atkFinal >= defFinal) {
         winner = attacker; loser = defender;
         const upset = atkBase < defBase;
@@ -3542,10 +3883,10 @@ window.GameEngine = (() => {
       }
     }
 
+    let substituteNote = '';
     if (isLethal && (outcomeType === 'killed' || outcomeType === 'player_dead')) {
       if (outcomeType === 'player_dead' && loser && loser.isPlayer) {
         const pCompSummary = attacker.isPlayer ? atkComp : defComp;
-        const pObj = state.player;
         const masterGuard = pCompSummary.passiveMasters.find(m => (state.year - (pObj.lastMasterGuardYear || -100)) >= 20);
         if (masterGuard) {
           pObj.lastMasterGuardYear = state.year;
@@ -3574,16 +3915,22 @@ window.GameEngine = (() => {
         if (killerRealm <= maxSubRealm) {
           applyInjury(loser, 3);
           outcomeType = loser.isPlayer ? 'player_substitute_escape' : 'npc_substitute_escape';
-          affixNotes.push(`${loser.name}的【${brokenName}】触发「替身符」炸碎脱身（重伤 3 年）！`);
+          substituteNote = `${loser.name}的【${brokenName}】触发「替身符」炸碎脱身（重伤 3 年）`;
+          affixNotes.push(`${substituteNote}！`);
           summary = `${loser.name}危殆之际祭出替身符法宝自毁脱身！`;
         } else {
-          affixNotes.push(`${loser.name}的【${brokenName}】（仅限抵御${GameConfig.REALMS[maxSubRealm].name}及以下杀劫）在${GameConfig.REALMS[killerRealm].name}期威压下直接崩碎失效！`);
+          substituteNote = `${loser.name}的【${brokenName}】（上限抵御${GameConfig.REALMS[maxSubRealm].name}）在${GameConfig.REALMS[killerRealm].name}期威压下崩碎失效`;
+          affixNotes.push(`${substituteNote}！`);
         }
-      } else if (loser.fabao && loser.fabao.affix.id === 'escape_boost' && Math.random() < 0.50) {
-        applyInjury(loser, 3);
-        outcomeType = loser.isPlayer ? 'player_escape' : 'npc_escape';
-        affixNotes.push(`${loser.name}催动【${loser.fabao.name}】「遁速」逃遁（重伤 3 年）！`);
-        summary = `${loser.name}借助遁速词条强行逃走！`;
+      } else if (loser.fabao && loser.fabao.affix.id === 'escape_boost') {
+        if (suppressEnemyEscape && !loser.isPlayer) {
+          affixNotes.push(`【四象困杀锁遁】${loser.name}欲催动「遁速」逃遁，却被四象困杀阵彻底封死空间退路！`);
+        } else if (Math.random() < 0.50) {
+          applyInjury(loser, 3);
+          outcomeType = loser.isPlayer ? 'player_escape' : 'npc_escape';
+          affixNotes.push(`${loser.name}催动【${loser.fabao.name}】「遁速」逃遁（重伤 3 年）！`);
+          summary = `${loser.name}借助遁速词条强行逃走！`;
+        }
       }
     }
 
@@ -3625,7 +3972,6 @@ window.GameEngine = (() => {
     });
 
     if (callHelpList.length > 0) {
-      const pObj = state.player;
       const enemy = attacker.isPlayer ? defender : attacker;
       if (winner && winner.isPlayer) {
         for (const h of callHelpList) {
@@ -3641,6 +3987,43 @@ window.GameEngine = (() => {
         }
       }
     }
+
+    // 对称性护宗复仇：若敌宗修士在己方领地/山门被击退或斩杀，两宗结为血仇
+    if (homeDefenseDetail && winner && playerSide && winner.isPlayer && enemyEntity && enemyEntity.sectId) {
+      const eSect = getSect(enemyEntity.sectId);
+      if (eSect && eSect.alive && pObj.sectId && homeDefenseDetail.ownerSectId === pObj.sectId && eSect.id !== pObj.sectId && !isVassalOrSuzerain(pObj.sectId, eSect.id) && getSectRelation(pObj.sectId, eSect.id) !== '同盟') {
+        if (getSectRelation(pObj.sectId, eSect.id) !== '血仇') {
+          setSectRelation(pObj.sectId, eSect.id, '血仇');
+          affixNotes.push(`🔥 <b>【闯阵结仇】</b>【${eSect.name}】门人强闯我宗领地遭击退，两宗正式结为【血仇】！`);
+        }
+      }
+    }
+
+    const attribution = {
+      atkBD, defBD,
+      atkRoll: atkRoll.toFixed(2), defRoll: defRoll.toFixed(2),
+      atkCritRate, defCritRate,
+      atkCritMult: atkTrump ? atkCritMultVal : 1.0,
+      defCritMult: defTrump ? defCritMultVal : 1.0,
+      atkTrump, defTrump,
+      atkTempMult, defTempMult,
+      atkBase, defBase, atkFinal, defFinal,
+      atkCompanions: atkComp.activeCompanions.map(c => ({ id: c.npc.id, name: c.npc.name, contrib: c.contrib })),
+      defCompanions: defComp.activeCompanions.map(c => ({ id: c.npc.id, name: c.npc.name, contrib: c.contrib })),
+      callHelpList: callHelpList.map(h => ({ id: h.npc.id, name: h.npc.name, contrib: h.contrib })),
+      rescueAlly: rescueAllyInfo,
+      homeDefenseDetail,
+      jointDefenseOverride: options && options.jointDefenseOverride ? {
+        count: options.jointDefenseOverride.count,
+        jointPower: options.jointDefenseOverride.jointPower,
+        arrayMult: options.jointDefenseOverride.arrayMult,
+        ignoreRealmSuppression: effectiveIgnoreSuppression
+      } : null,
+      suppressionNote,
+      substituteNote,
+      preBattleEstimate: preBattleEstimate ? { verdictText: preBattleEstimate.verdictText, estPower: preBattleEstimate.estPower || null, realPower: enemyEntity ? calcCombatPower(enemyEntity) : 0 } : null,
+      affixNotes: [...affixNotes]
+    };
 
     if (attacker.isPlayer || defender.isPlayer) addCombatInsight(isLethal ? 12 : 6);
     if (outcomeType === 'player_dead' && !state.player.alive || (outcomeType === 'player_dead' && (attacker.isPlayer || defender.isPlayer))) {
@@ -3658,11 +4041,16 @@ window.GameEngine = (() => {
         hadBacklash: Boolean(state.player.fabao && isFabaoBacklash(state.player, state.player.fabao)),
         enemyTrump: pIsAtk ? defTrump : atkTrump,
         playerTrump: pIsAtk ? atkTrump : defTrump,
+        battleAttribution: attribution,
         reason: state.player.deathReason || summary
       });
     }
     hooks.onBattleEnd.forEach(fn => fn({ attacker, defender, winner, outcomeType, isLethal }));
-    return { atkBase, defBase, atkRoll: atkRoll.toFixed(2), defRoll: defRoll.toFixed(2), atkTrump, defTrump, atkFinal, defFinal, winner, loser, outcomeType, summary, affixNotes, callHelpList };
+    return {
+      atkBase, defBase, atkRoll: atkRoll.toFixed(2), defRoll: defRoll.toFixed(2),
+      atkTrump, defTrump, atkCritMult: atkTrump ? atkCritMultVal : 1.0, defCritMult: defTrump ? defCritMultVal : 1.0,
+      atkFinal, defFinal, winner, loser, outcomeType, summary, affixNotes, callHelpList, attribution
+    };
   }
 
   function handleSaintChildKilled(victim, killer, victimSectId) {
@@ -4025,7 +4413,7 @@ window.GameEngine = (() => {
 
     p.unlockedIntel[npc.id] = true;
     const duelOpts = {};
-    if (jointDefenseInfo && jointDefenseInfo.count >= 3 && jointDefenseInfo.arrayMult > 1.0) {
+    if (jointDefenseInfo && jointDefenseInfo.count >= 3 && isCombatTileArray(currentTile) && jointDefenseInfo.arrayMult > 1.0) {
       duelOpts.ignoreRealmSuppression = true;
       duelOpts.jointDefenseOverride = {
         count: jointDefenseInfo.count,
@@ -4235,13 +4623,20 @@ window.GameEngine = (() => {
     return { ok: true, msg: `恭喜！你已正式拜入【${sect.name}】，当前职位：${p.role}。` };
   }
 
-  function leaveSect(isBetrayal) {
+  function leaveSect(isBetrayal, silent = false) {
     const p = state.player;
     if (!p.sectId) return { ok: false, msg: '你本就是散修。' };
     const sect = getSect(p.sectId);
     if (sect && sect.saintChildId === 'player') sect.saintChildId = null;
+    if (p.expeditionId) {
+      const exp = (state.expeditions || []).find(e => e.id === p.expeditionId);
+      if (exp) exp.hasPlayer = false;
+      p.expeditionId = null;
+    }
+    p.activeMissions = [];
     p.sectId = null; p.role = '散修';
     p.sectContribution = 0;
+    if (sect && sect.alive) rerankSect(sect.id, true);
 
     if (isBetrayal) {
       const stolen = Math.round((180 + GameUtils.randInt(50, 200)) * (sect.tier === 3 ? 8 : (sect.tier === 2 ? 3 : 1)));
@@ -4250,14 +4645,14 @@ window.GameEngine = (() => {
       sect.affinity = GameUtils.clamp(sect.affinity - 80, -100, 100);
       sect.blacklisted = sect.affinity < -30;
       addBiography(p, `洗劫${sect.name}灵石并叛出山门，原宗贡献清零并遭追杀。`, true);
-      addLog(state.year, 'player', `【叛出宗门】${p.name}洗劫${sect.name} ${stolen} 灵石后叛逃，原宗贡献清零！`);
+      if (!silent) addLog(state.year, 'player', `【叛出宗门】${p.name}洗劫${sect.name} ${stolen} 灵石后叛逃，原宗贡献清零！`);
       saveToStorage();
       return { ok: true, msg: `你叛出${sect.name}掠走 ${stolen} 灵石！原宗好感 -80，贡献度已清零，并遭追杀！` };
     } else {
       sect.affinity = GameUtils.clamp(sect.affinity - 20, -100, 100);
       if (sect.affinity < -30) sect.blacklisted = true;
       addBiography(p, `和平辞别${sect.name}，原宗贡献结清并重归散修之列。`);
-      addLog(state.year, 'sect', `【和平退宗】${p.name}辞别${sect.name}，贡献度已清零，重归散修。`);
+      if (!silent) addLog(state.year, 'sect', `【和平退宗】${p.name}辞别${sect.name}，贡献度已清零，重归散修。`);
       saveToStorage();
       return { ok: true, msg: `你和平退出${sect.name}（该宗好感 -20，原宗贡献度已清零）。` };
     }
@@ -4572,6 +4967,19 @@ window.GameEngine = (() => {
     return best;
   }
 
+  function getExpeditionCostBreakdown(sectId, regionId, mission = 'attack') {
+    const sect = getSect(sectId);
+    const targetRegCfg = getRegionConfig(regionId);
+    if (!sect || !targetRegCfg) return { baseWarCost: 0, crossTpCost: 0, warCost: 0, isCrossRegion: false, hasBridgehead: true };
+    const isCrossRegion = sect.regionId !== regionId;
+    const hasBridgehead = !isCrossRegion || getSectOwnedTiles(sectId).some(o => o.regionId === regionId);
+    const targetRegTier = targetRegCfg.regionTier || 1;
+    const crossTpCost = (isCrossRegion && !hasBridgehead) ? (targetRegTier === 3 ? 150000 : 60000) : 0;
+    const baseWarCost = 250 * (sect.tier === 3 ? 20 : (sect.tier === 2 ? 5 : 1));
+    const warCost = mission === 'attack' ? (isCrossRegion ? (baseWarCost * 2 + crossTpCost) : baseWarCost) : 0;
+    return { baseWarCost, crossTpCost, warCost, isCrossRegion, hasBridgehead };
+  }
+
   function evaluateWarPlan(sectId, regionId, targetTileIndex, mission = 'attack') {
     const mySect = getSect(sectId);
     const tTile = getTile(regionId, targetTileIndex);
@@ -4603,16 +5011,14 @@ window.GameEngine = (() => {
     const stepsPerYear = getMarchStepsPerYearByRealm(medRealm);
     const etaYears = route ? Math.max(1, Math.ceil(route.path.length / Math.max(0.25, stepsPerYear))) : null;
 
-    const targetRegCfg = getRegionConfig(regionId);
-    const targetRegTier = targetRegCfg ? (targetRegCfg.regionTier || 1) : 1;
-    const crossTpCost = targetRegTier === 3 ? 150000 : 60000;
+    const costInfo = getExpeditionCostBreakdown(sectId, regionId, mission);
+    const crossTpCost = costInfo.crossTpCost;
 
     const myFighters = getSectMembers(sectId, true).filter(m => !m.isSecludedAncestor && m.status !== '秘境中' && m.status !== '闭关中');
     const rawMyPow = idleLeaders.slice(0, 6).reduce((s, m) => s + calcCombatPower(m), 0) || getSectConventionalPower(sectId);
     const crossMult = !hasBridgehead ? 0.65 : (isCrossRegion ? 0.85 : 1.0);
     const myPow = mission === 'attack' ? Math.round(rawMyPow * crossMult) : rawMyPow;
-    const baseWarCost = 250 * (mySect.tier === 3 ? 20 : (mySect.tier === 2 ? 5 : 1));
-    const warCost = mission === 'attack' ? (isCrossRegion ? (baseWarCost * 2 + (hasBridgehead ? 0 : crossTpCost)) : baseWarCost) : 0;
+    const warCost = costInfo.warCost;
     const myMaxRealm = myFighters.reduce((mx, m) => Math.max(mx, m.realmIndex), 0);
     const startTileObj = route ? getTile(regionId, route.startTile) : null;
     const startTileName = startTileObj
@@ -5023,10 +5429,9 @@ window.GameEngine = (() => {
       return { ok: false, msg };
     }
 
-    const targetRegCfg = getRegionConfig(regionId);
-    const crossTpCost = (targetRegCfg && targetRegCfg.regionTier === 3) ? 150000 : 60000;
-    const baseWarCost = 250 * (sect.tier === 3 ? 20 : (sect.tier === 2 ? 5 : 1));
-    const warCost = mission === 'attack' ? (isCrossRegion ? (baseWarCost * 2 + (hasBridgehead ? 0 : crossTpCost)) : baseWarCost) : 0;
+    const costInfo = getExpeditionCostBreakdown(sectId, regionId, mission);
+    const crossTpCost = costInfo.crossTpCost;
+    const warCost = costInfo.warCost;
     if (warCost > 0 && sect.treasury < warCost) {
       return { ok: false, msg: `宗门底蕴不足 ${GameUtils.formatNumber(warCost)} 灵石${isCrossRegion && !hasBridgehead ? `（含 ${GameUtils.formatNumber(crossTpCost)} 跨洲传送大阵底蕴与双倍军费）` : ''}！` };
     }
@@ -5160,6 +5565,8 @@ window.GameEngine = (() => {
   function stepExpeditionsForYear(options = {}) {
     if (!state || !Array.isArray(state.expeditions) || state.expeditions.length === 0) return null;
     const activeIds = state.expeditions.map(e => e.id);
+    const blockedSiegeKeys = new Set();
+    let pendingDesperateSiege = null;
     for (const expId of activeIds) {
       const exp = (state.expeditions || []).find(e => e.id === expId);
       if (!exp) continue;
@@ -5253,17 +5660,26 @@ window.GameEngine = (() => {
           const localPhy = getLocalPhysicalDefenseBreakdown(exp.regionId, exp.targetTile, defSect.id);
           const isPlayerDefLeader = Boolean(state.player.alive && state.player.sectId === defSect.id && state.player.role === '掌门');
           const isLastDefTile = getSectOwnedTiles(defSect.id).length <= 1;
+          const siegeTileKey = `${exp.regionId}:${exp.targetTile}`;
+
+          // 同一格本年若已触发绝境称臣弹窗，后续同格攻城军团一并暂缓至玩家抉择后/次年结算
+          if (blockedSiegeKeys.has(siegeTileKey)) {
+            continue;
+          }
 
           // 玩家宗门绝境称臣弹窗（兵临城下且战力比 >= 1.8 或仅余最后1格山门）
           if (isPlayerDefLeader && !exp.playerSurrenderOffered && !options.skipSeclusionChecks && !defSect.suzerainId && !sect.suzerainId &&
               (legionAtkPower >= localPhy.totalPower * 1.80 || isLastDefTile)) {
             exp.playerSurrenderOffered = true;
-            return {
-              desperateSiegeEvent: {
-                expId: exp.id, atkSect: sect, defSect, regionId: exp.regionId, targetTile: exp.targetTile,
+            blockedSiegeKeys.add(siegeTileKey);
+            if (!pendingDesperateSiege) {
+              pendingDesperateSiege = {
+                expId: exp.id, atkSectId: sect.id, defSectId: defSect.id,
+                atkSect: sect, defSect, regionId: exp.regionId, targetTile: exp.targetTile,
                 atkPow: legionAtkPower, defPow: localPhy.totalPower, isLastTile: isLastDefTile
-              }
-            };
+              };
+            }
+            continue;
           }
 
           const res = executeSectWar(sect, defSect, exp.regionId, exp.targetTile, exp.hasPlayer ? 0.15 : 0, legionAtkPower, 0, exp);
@@ -5288,20 +5704,21 @@ window.GameEngine = (() => {
         }
       }
     }
-    return null;
+    return pendingDesperateSiege ? { desperateSiegeEvent: pendingDesperateSiege } : null;
   }
 
   function resolvePlayerDesperateSiege(ev, surrender) {
     if (!ev || !state.player.alive) return { ok: false, msg: '状态异常。' };
-    const atkSect = getSect(ev.atkSect.id || ev.atkSectId);
-    const defSect = getSect(ev.defSect.id || ev.defSectId);
+    const atkSect = getSect(ev.atkSectId || (ev.atkSect && ev.atkSect.id));
+    const defSect = getSect(ev.defSectId || (ev.defSect && ev.defSect.id));
     if (!atkSect || !atkSect.alive || !defSect || !defSect.alive) return { ok: false, msg: '战局已过。' };
+    let surrenderFailedMsg = '';
     if (surrender) {
       const subRes = offerVassalSubmission(atkSect.id, 'stones');
       if (subRes.ok) {
         return { ok: true, surrendered: true, title: '忍辱称臣 · 退兵保宗', msg: subRes.msg };
       }
-      // 若因灭门战底蕴不足以割地或赔款失败，则照常进入死战
+      surrenderFailedMsg = subRes.msg || '未能满足称臣条件（灭门血仇下须赔付至少 30% 底蕴），被迫死战！';
     }
     const exp = (state.expeditions || []).find(e => e.id === ev.expId);
     const legionAtkPower = exp ? getExpeditionPower(exp) : ev.atkPow;
@@ -5310,8 +5727,9 @@ window.GameEngine = (() => {
       if (!res.win) applyExpeditionCasualties(exp, 1);
       disbandExpedition(exp);
     }
+    if (surrenderFailedMsg && res) res.surrenderFailedMsg = surrenderFailedMsg;
     saveToStorage();
-    return { ok: true, surrendered: false, warRes: res };
+    return { ok: true, surrendered: false, surrenderFailedMsg, warRes: res };
   }
 
   function playerDispatchExpedition(regionId, targetTileIndex, leaderNpcId = null, withPlayer = false, mission = 'attack') {
@@ -5416,14 +5834,15 @@ window.GameEngine = (() => {
     }
   }
 
-  function applyWarCasualties(winnerSect, loserSect, isSuppression) {
+  function applyWarCasualties(winnerSect, loserSect, isSuppression, extraLoserKills = 0) {
     const fallenNames = [];
     let leaderDied = false;
-    // 败方阵亡 1~3 名，胜方阵亡 0~1 名（确保每场大战有真实战损）
+    // 败方阵亡 1~3 名（四象困杀阵守胜额外 +1），胜方阵亡 0~1 名（确保每场大战有真实战损）
     const loserCandidates = state.npcs.filter(n => n.sectId === loserSect.id && !n.isSecludedAncestor && n.status !== '秘境中');
     const winnerCandidates = state.npcs.filter(n => n.sectId === winnerSect.id && !n.isSecludedAncestor && n.status !== '秘境中');
 
-    const loserKills = Math.min(Math.max(0, loserCandidates.length - 1), isSuppression ? GameUtils.randInt(2, 3) : GameUtils.randInt(1, 3));
+    const baseLoserKills = isSuppression ? GameUtils.randInt(2, 3) : GameUtils.randInt(1, 3);
+    const loserKills = Math.min(Math.max(0, loserCandidates.length - 1), baseLoserKills + (extraLoserKills || 0));
     const winnerKills = (!isSuppression && winnerCandidates.length > 2 && Math.random() < 0.65) ? 1 : 0;
 
     const pickWeightedCasualties = (pool, count, enemyPool, victimSect) => {
@@ -5727,9 +6146,12 @@ window.GameEngine = (() => {
       }
     }
 
+    const targetTile = getTile(regionId, targetTileIndex);
+    const isSixiangDefense = Boolean(!atkWins && targetTile && targetTile.type !== 'sect' && (targetTile.arrayLevel || 0) > 0 && (targetTile.arrayType || 'xuanwu') === 'sixiang');
     const winnerSect = atkWins ? atkSect : defSect;
     const loserSect = atkWins ? defSect : atkSect;
-    const casRes = applyWarCasualties(winnerSect, loserSect, isSuppression || isAnnihilation);
+    const casRes = applyWarCasualties(winnerSect, loserSect, isSuppression || isAnnihilation, isSixiangDefense ? 1 : 0);
+    if (isSixiangDefense) phaseNote += '（四象困杀阵绞杀溃兵，攻方额外折损 1 人）';
     const { fallenNames: fallenList, injuredNames, deadLoserNames, deadWinnerNames, leaderDied } = casRes;
     const fallenTxt = fallenList.length > 0 ? ` 阵亡：${fallenList.join('、')}。` : '';
 
@@ -5738,7 +6160,6 @@ window.GameEngine = (() => {
       if (defSect.annihilationWarWith === atkSect.id) defSect.annihilationWarWith = null;
     }
 
-    const targetTile = getTile(regionId, targetTileIndex);
     const rName = getRegionConfig(regionId).name;
     const tileDisplayName = targetTile ? targetTile.name : '目标地';
     let plunder = 0;
@@ -6336,15 +6757,64 @@ window.GameEngine = (() => {
     const layer = GameConfig.SECRET_LAYERS[layerIdx];
     if (!layer) return { ok: false, title: '无效层级', msg: '层级不存在。' };
 
-    // 同场 PvE 夺宝冲突判定（存在滞留他宗/散修访客时 35% 概率触发，可选择强夺/让宝/平分）
+    const isTrainOnly = Boolean(options.trainOnly);
+
+    // 外围淬体锻炼模式：纯磨砺体魄，绝不触发夺宝冲突、不掉异宝（设层级体质天花板）
+    if (isTrainOnly) {
+      stepOneYear({ skipSeclusionChecks: true, isExpeditionYear: true, activityMode: 'expedition', skipAdventureCheck: true, skipBottleneckInterrupt: true, skipSave: true });
+      if (!p.alive) { saveToStorage(); return { ok: true, title: '大限已至', msg: '秘境淬体途中寿元耗尽……' }; }
+      const trainPhyCaps = [1.10, 1.20, 1.32, 1.50];
+      const layerPhyCap = trainPhyCaps[layerIdx] || 1.10;
+      const expGain = capHighRealmAdvExp(p, Math.max(8, Math.round(GameUtils.randInt(layer.expRange[0], layer.expRange[1]) * 0.45)));
+      const adv = addPlayerExp(expGain);
+      addCombatInsight(4 + layerIdx * 2);
+      const oldPhy = p.physique || 1.0;
+      let phyMsg = '';
+      if (oldPhy >= layerPhyCap) {
+        phyMsg = `此层秘境灵压已难再助你打磨体魄（本层淬体上限 <b>${layerPhyCap.toFixed(2)}×</b>），仅得灵机感悟。`;
+      } else {
+        const gainPhy = Math.max(0.01, Number((layer.physiqueGain || 0.02).toFixed(2)));
+        p.physique = Number(Math.min(layerPhyCap, oldPhy + gainPhy).toFixed(2));
+        phyMsg = `借此地灵压潜心锤炼筋骨（避开夺宝深处，未遇劫修），体质稳步提升至 <b>${p.physique.toFixed(2)}×</b>（本层上限 ${layerPhyCap.toFixed(2)}×）！`;
+      }
+      addLog(state.year, 'player', `【秘境淬体】${p.name}于${tile.name}（${layer.name}）外围潜心锻炼，修为 +${expGain}，当前体质 ${p.physique.toFixed(2)}×。`, 'minor');
+      saveToStorage();
+      return { ok: true, title: `${tile.name} · ${layer.name}淬体锻炼`, msg: `${phyMsg}<br>收获修为 <b>+${expGain}</b>、实战感悟 <b>+${4 + layerIdx * 2}</b>。${adv}` };
+    }
+
+    // 同场 PvE 夺宝冲突判定：降低遇劫频次(16%)，剔除同门/高阶尊严者(≥3阶非穷凶极恶不抢低阶)，同门在侧产生威慑
     if (!options.skipConflict) {
-      const visitors = getNpcsAtLocation(p.regionId, p.tileIndex).filter(n =>
-        !n.isSecludedAncestor && (n.injuredYears || 0) === 0 && !p.companionIds.includes(n.id) &&
-        !n.relations.enemyIds.includes('player')
-      );
-      if (visitors.length > 0 && Math.random() < 0.38) {
+      const localNpcs = getNpcsAtLocation(p.regionId, p.tileIndex);
+      const sameSectGuards = p.sectId
+        ? localNpcs.filter(n => !n.isSecludedAncestor && (n.injuredYears || 0) === 0 && (n.sectId === p.sectId || getSectRelation(p.sectId, n.sectId) === '同盟'))
+        : [];
+      const visitors = localNpcs.filter(n => {
+        if (!n || n.isSecludedAncestor || (n.injuredYears || 0) > 0 || p.companionIds.includes(n.id)) return false;
+        if (n.relations && n.relations.enemyIds && n.relations.enemyIds.includes('player')) return false;
+        // 同门/同盟绝不会主动抢劫自家师兄弟
+        if (p.sectId && n.sectId && (n.sectId === p.sectId || getSectRelation(p.sectId, n.sectId) === '同盟')) return false;
+        // 跨 ≥3 个大境界的高阶大能，除非穷凶极恶（morality <= -70 或 血榜通缉 >= 80 或 极贫魔散修），否则不自降身价抢小修
+        if (n.realmIndex - p.realmIndex >= 3) {
+          const isDesperateEvil = (n.morality || 0) <= -70 || (n.bounty || 0) >= 80 || (!n.sectId && (n.morality || 0) <= -40 && (n.spiritStones || 0) < 50);
+          if (!isDesperateEvil) return false;
+        }
+        return true;
+      });
+      const conflictProb = sameSectGuards.length > 0 ? 0.065 : 0.16;
+      if (visitors.length > 0 && Math.random() < conflictProb) {
         const visitor = visitors[GameUtils.randInt(0, visitors.length - 1)];
-        return { ok: true, needConflictChoice: true, secretConflict: { visitor, tile, layerIdx } };
+        return {
+          ok: true,
+          needConflictChoice: true,
+          secretConflict: {
+            visitorId: visitor.id,
+            visitor,
+            tileName: tile.name,
+            tile,
+            layerIdx,
+            sameSectGuardNames: sameSectGuards.slice(0, 3).map(g => g.name)
+          }
+        };
       }
     }
 
@@ -6475,7 +6945,12 @@ window.GameEngine = (() => {
   function resolveSecretConflict(conflict, choiceIdx) {
     const p = state.player;
     if (!conflict || !p.alive) return { title: '秘境风波', msg: '风波已平。' };
-    const { visitor, layerIdx } = conflict;
+    const layerIdx = conflict.layerIdx;
+    const visitor = getNpcById(conflict.visitorId || (conflict.visitor && conflict.visitor.id)) || conflict.visitor;
+    if (!visitor) {
+      const delve = playerExploreSecretLayer(layerIdx, { skipConflict: true });
+      return { title: `秘境探索 · ${delve.title}`, msg: `原拦路修士已先行遁走，你顺利独探此层：<br>${delve.msg}` };
+    }
     if (choiceIdx === 1) {
       addLog(state.year, 'player', `【秘境避锋】${p.name}主动退避「${visitor.name}」，未入深处争抢机缘。`);
       return { title: '让宝避战 · 安然退走', msg: `你不愿节外生枝，向「${visitor.name}」拱手示意后悄然退回秘境入口。` };
@@ -6713,7 +7188,9 @@ window.GameEngine = (() => {
 
   function resolveWealthAmbush(ambushEvent, choiceIdx) {
     const p = state.player;
-    const robber = ambushEvent.robber;
+    const robberId = ambushEvent && (ambushEvent.robberId || (ambushEvent.robber && ambushEvent.robber.id));
+    const robber = robberId ? getNpcById(robberId) : (ambushEvent ? ambushEvent.robber : null);
+    if (!robber) return { fought: false, title: '劫路风波已平', msg: '拦路劫修已不知去向，虚惊一场。' };
     if (choiceIdx === 0) {
       // 交出指定法宝或 50% 灵石买命
       let lostDesc = '';
@@ -6746,7 +7223,7 @@ window.GameEngine = (() => {
         return { fought: false, title: '名号震慑 · 宵小退避', msg: `你冷声报出【${backingName}】名号，${robber.name}神色一凛权衡利弊后，终究拱手退去！` };
       }
       // 威慑失败 -> 激怒开战
-      const battleRes = resolveDuel(p, robber, true);
+      const battleRes = resolveDuel(p, robber, true, { allowHomeDefense: true });
       if (battleRes.outcomeType === 'killed' && battleRes.winner.id === 'player') {
         const li = handleNpcKilledByPlayer(robber);
         battleRes.lootInfo = li; battleRes.aftermath = li.extraMsg;
@@ -6757,7 +7234,7 @@ window.GameEngine = (() => {
       saveToStorage();
       return { fought: true, title: '威慑失败 · 生死血战', enemy: robber, battleRes };
     } else {
-      const battleRes = resolveDuel(p, robber, true);
+      const battleRes = resolveDuel(p, robber, true, { allowHomeDefense: true });
       if (battleRes.outcomeType === 'killed' && battleRes.winner.id === 'player') {
         const li = handleNpcKilledByPlayer(robber);
         battleRes.lootInfo = li; battleRes.aftermath = li.extraMsg;
@@ -6774,6 +7251,13 @@ window.GameEngine = (() => {
     const p = state.player;
     const sect = getSect(p.sectId);
     const isForceBreak = accept === 'force_break';
+    const atkSectId = draftEvent && (draftEvent.atkSectId || (draftEvent.atkSect && draftEvent.atkSect.id));
+    const defSectId = draftEvent && (draftEvent.defSectId || (draftEvent.defSect && draftEvent.defSect.id));
+    const atkSect = atkSectId ? getSect(atkSectId) : (draftEvent ? draftEvent.atkSect : null);
+    const defSect = defSectId ? getSect(defSectId) : (draftEvent ? draftEvent.defSect : null);
+    const vanguardId = draftEvent && (draftEvent.vanguardId || (draftEvent.vanguard && draftEvent.vanguard.id));
+    const vanguard = vanguardId ? getNpcById(vanguardId) : (draftEvent ? draftEvent.vanguard : null);
+    const tileIdx = draftEvent && typeof draftEvent.tileIdx === 'number' ? draftEvent.tileIdx : -1;
     if (!accept) {
       if (sect) {
         const pen = (draftEvent && draftEvent.inSeclusion) ? -25 : -40;
@@ -6782,8 +7266,8 @@ window.GameEngine = (() => {
       }
       if (draftEvent && draftEvent.inSeclusion) {
         let warSummary = '';
-        if (draftEvent.atkSect && draftEvent.defSect && draftEvent.atkSect.alive && draftEvent.defSect.alive && draftEvent.tileIdx >= 0) {
-          const wRes = executeSectWar(draftEvent.atkSect, draftEvent.defSect, draftEvent.atkSect.regionId, draftEvent.tileIdx, 0);
+        if (atkSect && defSect && atkSect.alive && defSect.alive && tileIdx >= 0) {
+          const wRes = executeSectWar(atkSect, defSect, atkSect.regionId, tileIdx, 0);
           warSummary = `<br><b>前线战报：</b>${wRes.summary}`;
         }
         addLog(state.year, 'sect', `【闭关未成拒召】${p.name}因行功紧要未能破关驰援，宗门好感 -25，前线照常开战。`);
@@ -6793,8 +7277,8 @@ window.GameEngine = (() => {
       if (p.role === '太上长老' || p.role === '长老') { p.role = '弟子'; p.demotedCooldown = 10; }
       else if (p.role !== '掌门') { p.sectId = null; p.role = '散修'; }
       let warSummary = '';
-      if (draftEvent.atkSect && draftEvent.defSect && draftEvent.atkSect.alive && draftEvent.defSect.alive && draftEvent.tileIdx >= 0) {
-        const wRes = executeSectWar(draftEvent.atkSect, draftEvent.defSect, draftEvent.atkSect.regionId, draftEvent.tileIdx, 0);
+      if (atkSect && defSect && atkSect.alive && defSect.alive && tileIdx >= 0) {
+        const wRes = executeSectWar(atkSect, defSect, atkSect.regionId, tileIdx, 0);
         warSummary = `<br><b>前线战报：</b>${wRes.summary}`;
       }
       addLog(state.year, 'sect', `【抗命拒召】${p.name}拒绝宗门征召，好感 -40 并遭降职/逐出，前线照常开战！`);
@@ -6802,8 +7286,11 @@ window.GameEngine = (() => {
       return { fought: false, title: '抗命拒召 · 宗门寒心', msg: `你临阵退缩拒绝出战，宗门好感度 <b>-40</b>，职位被剥夺（若原为弟子则直接逐出山门）！${warSummary}` };
     }
 
+    if (!vanguard) {
+      return { fought: false, title: '前线休兵', msg: '敌军先锋已撤回营寨，此番战事暂歇。' };
+    }
     if (isForceBreak) p._tempCombatMult = 0.85;
-    const battleRes = resolveDuel(p, draftEvent.vanguard, true);
+    const battleRes = resolveDuel(p, vanguard, true);
     if (isForceBreak) {
       delete p._tempCombatMult;
       if (p.alive) applyInjury(p, 1);
@@ -6812,15 +7299,15 @@ window.GameEngine = (() => {
     const warContrib = Math.max(5, Math.round(100 * tierScale));
     let warBonusMsg = '';
     if (battleRes.outcomeType === 'killed' && battleRes.winner.id === 'player') {
-      const li = handleNpcKilledByPlayer(draftEvent.vanguard, { isDraftBattle: true });
+      const li = handleNpcKilledByPlayer(vanguard, { isDraftBattle: true });
       const pKey = getPojingKeyForRealm(p.realmIndex);
       p.pills[pKey] = (p.pills[pKey] || 0) + 1;
       if (p.sectId) p.sectContribution = (p.sectContribution || 0) + warContrib;
       addCombatInsight(12);
       battleRes.lootInfo = li;
       warBonusMsg = `<br>${isForceBreak ? '你强行破关导致气血小损（战后轻伤 1 年），仍' : '你'}斩将夺旗大振军威，额外获赏 <b>${GameConfig.PILLS[pKey].name} ×1</b>${p.sectId ? ` 及<b>战功贡献 +${warContrib}</b>` : ''}！军团士气大振，随你一同开赴前线！`;
-      if (draftEvent.atkSect && draftEvent.defSect && draftEvent.atkSect.alive && draftEvent.defSect.alive && draftEvent.tileIdx >= 0) {
-        launchExpedition({ sectId: draftEvent.atkSect.id, targetSectId: draftEvent.defSect.id, regionId: draftEvent.atkSect.regionId, targetTile: draftEvent.tileIdx, mission: 'attack', withPlayer: true });
+      if (atkSect && defSect && atkSect.alive && defSect.alive && tileIdx >= 0) {
+        launchExpedition({ sectId: atkSect.id, targetSectId: defSect.id, regionId: atkSect.regionId, targetTile: tileIdx, mission: 'attack', withPlayer: true });
       }
     } else if (battleRes.outcomeType === 'player_dead') {
       p.alive = false; p.deathReason = `奉${sect ? sect.name : '宗门'}征召出战，阵前战死`;
@@ -6828,26 +7315,31 @@ window.GameEngine = (() => {
     } else {
       addCombatInsight(8);
       if (isForceBreak) warBonusMsg = '<br>（强行破关行功受损，战后气血震荡重伤 1 年）';
-      if (draftEvent.atkSect && draftEvent.defSect && draftEvent.atkSect.alive && draftEvent.defSect.alive && draftEvent.tileIdx >= 0) {
-        launchExpedition({ sectId: draftEvent.atkSect.id, targetSectId: draftEvent.defSect.id, regionId: draftEvent.atkSect.regionId, targetTile: draftEvent.tileIdx, mission: 'attack', withPlayer: true });
+      if (atkSect && defSect && atkSect.alive && defSect.alive && tileIdx >= 0) {
+        launchExpedition({ sectId: atkSect.id, targetSectId: defSect.id, regionId: atkSect.regionId, targetTile: tileIdx, mission: 'attack', withPlayer: true });
       }
     }
     p.peakCombatPower = Math.max(p.peakCombatPower || 0, calcCombatPower(p));
     battleRes.aftermath = (battleRes.aftermath || '') + warBonusMsg;
     saveToStorage();
-    return { fought: true, title: '宗门征召 · 阵前斗将', enemy: draftEvent.vanguard, battleRes };
+    return { fought: true, title: '宗门征召 · 阵前斗将', enemy: vanguard, battleRes };
   }
 
   function resolveSectTournament(tourneyEvent, accept) {
     const p = state.player;
     const sect = getSect(p.sectId);
+    const opponentId = tourneyEvent && (tourneyEvent.opponentId || (tourneyEvent.opponent && tourneyEvent.opponent.id));
+    const opponent = opponentId ? getNpcById(opponentId) : (tourneyEvent ? tourneyEvent.opponent : null);
     if (!accept) {
       if (sect) sect.affinity = GameUtils.clamp(sect.affinity - 15, -100, 100);
       addLog(state.year, 'sect', `【缺席大比】${p.name}闭门不出缺席宗门大比，宗门好感 -15。`);
       saveToStorage();
       return { fought: false, title: '缺席宗门大比', msg: '你避而不战，门中长老颇有微词（宗门好感 -15）。' };
     }
-    const battleRes = resolveDuel(p, tourneyEvent.opponent, false);
+    if (!opponent) {
+      return { fought: false, title: '大比轮空', msg: '原定对手未能赴会，本届宗门大比你自动轮空。' };
+    }
+    const battleRes = resolveDuel(p, opponent, false);
     addCombatInsight(10);
     if (battleRes.winner && battleRes.winner.id === 'player') {
       const reward = Math.round(80 * GameConfig.REALMS[p.realmIndex].priceMult);
@@ -6859,13 +7351,13 @@ window.GameEngine = (() => {
       if (p.sectId) p.sectContribution = (p.sectContribution || 0) + tContrib;
       if (sect) sect.affinity = GameUtils.clamp(sect.affinity + 15, -100, 100);
       battleRes.aftermath = `大比拔得头筹！宗门赐下 <b>${reward} 灵石</b>、<b>${GameConfig.PILLS[pKey].name} ×1</b>${p.sectId ? ` 与<b>宗门贡献 +${tContrib}</b>` : ''}，好感度 +15！`;
-      addLog(state.year, 'player', `【宗门大比夺魁】${p.name}击败同门${tourneyEvent.opponent.name}，获赏 ${reward} 灵石、${GameConfig.PILLS[pKey].name} 及贡献 +${tContrib}！`);
+      addLog(state.year, 'player', `【宗门大比夺魁】${p.name}击败同门${opponent.name}，获赏 ${reward} 灵石、${GameConfig.PILLS[pKey].name} 及贡献 +${tContrib}！`);
     } else {
       battleRes.aftermath = '虽败犹荣，实战历练感悟仍获 +10 提升。';
     }
     p.peakCombatPower = Math.max(p.peakCombatPower || 0, calcCombatPower(p));
     saveToStorage();
-    return { fought: true, title: `宗门大比 · 切磋${tourneyEvent.opponent.name}`, enemy: tourneyEvent.opponent, battleRes };
+    return { fought: true, title: `宗门大比 · 切磋${opponent.name}`, enemy: opponent, battleRes };
   }
 
   function resolveSectTournamentHost(tourneyEvent, choiceIdx) {
@@ -6905,13 +7397,18 @@ window.GameEngine = (() => {
 
   function resolveBountyHunter(bountyEvent, payDouble) {
     const p = state.player;
-    const hunter = bountyEvent.hunter;
+    const hunterId = bountyEvent && (bountyEvent.hunterId || (bountyEvent.hunter && bountyEvent.hunter.id));
+    const hunter = hunterId ? getNpcById(hunterId) : (bountyEvent ? bountyEvent.hunter : null);
+    if (!hunter) return { fought: false, title: '血榜缉拿暂退', msg: '缉拿使因故未曾现身，此番风波暂且平息。' };
     const cost = bountyEvent.doubleCost;
-    const jointNames = Array.isArray(bountyEvent.jointAllyNames) ? bountyEvent.jointAllyNames : [];
+    const jointAllyObjs = Array.isArray(bountyEvent.jointAllyIds)
+      ? bountyEvent.jointAllyIds.map(id => getNpcById(id)).filter(Boolean)
+      : (Array.isArray(bountyEvent.jointAllies) ? bountyEvent.jointAllies : []);
+    const jointNames = Array.isArray(bountyEvent.jointAllyNames) ? bountyEvent.jointAllyNames : jointAllyObjs.map(a => a.name);
     const runJointDuel = () => {
       if (bountyEvent.isJointAssault) hunter._tempCombatMult = 1.45;
       try {
-        const res = resolveDuel(hunter, p, true);
+        const res = resolveDuel(hunter, p, true, { allowHomeDefense: true });
         if (bountyEvent.isJointAssault && res && res.affixNotes) {
           res.affixNotes.unshift(`⚔️ <b>【结阵合击 +45%】</b>${hunter.name}携同道${jointNames.length > 0 ? `「${jointNames.join('、')}」` : ''}结阵合围（主战战力 ×1.45）！`);
         }
@@ -6921,7 +7418,7 @@ window.GameEngine = (() => {
       }
     };
     const sendHuntersHome = () => {
-      const allH = [hunter, ...(bountyEvent.jointAllies || [])];
+      const allH = [hunter, ...jointAllyObjs];
       for (const hObj of allH) {
         if (hObj && getNpcById(hObj.id) && hObj.sectId) {
           const hs = getSect(hObj.sectId);
@@ -6983,7 +7480,8 @@ window.GameEngine = (() => {
 
   function resolveProactiveApprentice(ev, accept) {
     const p = state.player;
-    const cand = ev && ev.candidate ? getNpcById(ev.candidate.id) : null;
+    const candId = ev && (ev.candidateId || (ev.candidate && ev.candidate.id) || ev.npcId);
+    const cand = candId ? getNpcById(candId) : null;
     if (!accept || !cand) {
       return { ok: true, title: '婉拒拜师', msg: '你自顾潜心大道，婉拒了此番拜师之请。' };
     }
@@ -6999,9 +7497,10 @@ window.GameEngine = (() => {
     return { ok: true, title: '喜收高徒', msg: `「<b>${cand.name}</b>」（${cand.spiritRoot.subtypeName} · ${GameUtils.formatRealm(cand.realmIndex, cand.subStage)}）拜入你的门下（${p.relations.apprenticeIds.length}/3）！` };
   }
 
-  function resolveProactiveMaster(ev, accept) {
+  function resolveProactiveMaster(ev, accept, joinMasterSect = true) {
     const p = state.player;
-    const master = ev && ev.master ? getNpcById(ev.master.id) : null;
+    const masterId = ev && (ev.masterId || (ev.master && ev.master.id) || ev.npcId);
+    const master = masterId ? getNpcById(masterId) : null;
     if (!accept || !master) {
       return { ok: true, title: '婉言谢绝', msg: '你心念自由仙途，婉言谢绝了前辈收徒厚意。' };
     }
@@ -7012,19 +7511,72 @@ window.GameEngine = (() => {
     const gifTier = master.realmIndex >= 5 ? (Math.random() < 0.35 ? 2 : 1) : (master.realmIndex >= 2 ? 1 : 0);
     const gif = Math.random() < 0.5 ? createGongfa(gifTier) : createFabao(gifTier);
     addToPlayerBag(gif);
-    addBiography(p, `得${master.name}（${GameUtils.formatRealm(master.realmIndex, master.subStage)}）爱才收徒，赐下${gif.gradeName}${gif.name}。`, true);
+
+    let sectJoinNote = '';
+    const masterSect = master.sectId ? getSect(master.sectId) : null;
+    if (joinMasterSect && masterSect && masterSect.alive && p.sectId !== masterSect.id) {
+      if (p.sectId) {
+        leaveSect(false, true);
+      }
+      // 洗白新宗门黑名单并将好感至少拉回正值 20，防止刚入师门就被本宗追杀
+      masterSect.blacklisted = false;
+      masterSect.affinity = Math.max(masterSect.affinity || 0, 20);
+      p.sectId = masterSect.id;
+      p.role = '弟子';
+      p.loyalty = Math.max(p.loyalty || 80, 80);
+      p.sectContribution = 0;
+      rerankSect(masterSect.id, true);
+      refreshSectTasks(true);
+      sectJoinNote = `<br>并随师尊一并拜入【<b>${masterSect.name}</b>】（已授「${p.role}」之位，过往宗门芥蒂已由师尊做主一笔勾销）！`;
+      addLog(state.year, 'sect', `【随师入宗】${p.name}拜入${master.name}门下并自动加入【${masterSect.name}】，任「${p.role}」！`);
+    }
+
+    addBiography(p, `得${master.name}（${GameUtils.formatRealm(master.realmIndex, master.subStage)}）爱才收徒，赐下${gif.gradeName}${gif.name}${sectJoinNote ? `并随师入【${masterSect.name}】` : ''}。`, true);
     addBiography(master, `见${p.name}资质惊艳，爱才收为亲传弟子。`, true);
     addLog(state.year, 'player', `【大能收徒】${master.name}爱才心切，收${p.name}为徒并赐下[${gif.gradeName}] ${gif.name}！`);
     saveToStorage();
-    return { ok: true, title: '拜入名师', msg: `「<b>${master.name}</b>」（${GameUtils.formatRealm(master.realmIndex, master.subStage)}）正式收你为亲传弟子，修炼速度 +12%，并获见面厚礼 <b>[${gif.gradeName}] ${gif.name}</b>（已入储物袋）！` };
+    return { ok: true, title: '拜入名师', msg: `「<b>${master.name}</b>」（${GameUtils.formatRealm(master.realmIndex, master.subStage)}）正式收你为亲传弟子，修炼速度 +12%，并获见面厚礼 <b>[${gif.gradeName}] ${gif.name}</b>（已入储物袋）！${sectJoinNote}` };
   }
 
-  function resolveNpcVisitChoice(ev, accept) {
+  function getNpcVisitRescuePreview(ev) {
+    const p = state && state.player;
+    if (!p || !ev) return null;
+    const npc = getNpcById(ev.npcId || (ev.npc && ev.npc.id));
+    const foe = getNpcById(ev.foeId || (ev.foe && ev.foe.id)) || ev.foe;
+    if (!npc || !foe) return null;
+    const gap = foe.realmIndex - p.realmIndex;
+    const foePow = calcCombatPower(foe);
+    const curTile = getTile(p.regionId, p.tileIndex);
+    const ownerSect = curTile && curTile.owner ? getSect(curTile.owner) : null;
+    const isFriendlyTile = Boolean(ownerSect && ownerSect.alive && (
+      ownerSect.id === p.sectId || ownerSect.suzerainId === 'player' ||
+      (p.sectId && (isVassalOrSuzerain(p.sectId, ownerSect.id) || getSectRelation(p.sectId, ownerSect.id) === '同盟'))
+    ));
+    let arrayEst = null;
+    if (isFriendlyTile) {
+      const jd = computeJointDefenseAtTile(p.regionId, p.tileIndex, ownerSect.id, foe.realmIndex, foe);
+      const playerWithComp = calcCombatPower(p) + getCompanionCombatSummary(p).bonus;
+      const totalEst = Math.round(playerWithComp * (jd.arrayMult || 1.0)) + jd.jointPower;
+      arrayEst = {
+        ownerSectName: ownerSect.name,
+        defenderCount: jd.count,
+        arrayMult: jd.arrayMult,
+        totalEst,
+        foePow,
+        dangerous: totalEst < foePow * 0.85 || (foe.realmIndex - p.realmIndex >= 2 && !(isCombatTileArray(curTile) && jd.count >= 3 && jd.arrayMult > 1.0))
+      };
+    }
+    const stoneCost = Math.round(40 * GameConfig.REALMS[p.realmIndex].priceMult);
+    const pillKey = ['pojing_low', 'pojing_mid', 'pojing_high', 'pojing_supreme', 'wenmai'].find(k => (p.pills && p.pills[k] > 0)) || null;
+    return { gap, foePow, arrayEst, stoneCost, pillKey, pillName: pillKey ? GameConfig.PILLS[pillKey].name : null };
+  }
+
+  function resolveNpcVisitChoice(ev, acceptOrAction) {
     const p = state.player;
-    const npc = ev && ev.npc ? getNpcById(ev.npc.id) : null;
+    const npc = ev ? (getNpcById(ev.npcId || (ev.npc && ev.npc.id))) : null;
     if (!npc || !p.alive) return { title: '故人造访', msg: '故人已飘然离去。' };
     if (ev.visitType === 'gift_talk') {
-      if (!accept) return { title: '谢客清修', msg: `你传音谢客，${npc.name}留下几句保重话语后离去。` };
+      if (!acceptOrAction) return { title: '谢客清修', msg: `你传音谢客，${npc.name}留下几句保重话语后离去。` };
       const stones = Math.round(45 * GameConfig.REALMS[p.realmIndex].priceMult);
       p.spiritStones += stones;
       addCombatInsight(5);
@@ -7036,16 +7588,84 @@ window.GameEngine = (() => {
       return { title: `故人雅集 · ${npc.name}`, msg: `与${npc.name}把茶论道半日，获赠灵石 <b>+${stones}</b>${extra}、实战感悟 <b>+5</b>、好感 <b>+10</b>！` };
     }
     if (ev.visitType === 'rescue') {
-      if (!accept) {
+      const foe = getNpcById(ev.foeId || (ev.foe && ev.foe.id)) || ev.foe || createNpc({ sectId: null, realmIndex: Math.min(7, Math.max(0, npc.realmIndex)), subStage: GameUtils.randInt(0, 2), customMorality: -65, regionId: p.regionId, tileIndex: p.tileIndex });
+      const gap = foe.realmIndex - p.realmIndex;
+
+      // 高阶境界鸿沟（>= 2 阶）：严禁强迫单挑，走 3 条合理出路 ('escort' | 'array' | 'apologize')
+      if (gap >= 2 || typeof acceptOrAction === 'string') {
+        const action = typeof acceptOrAction === 'string' ? acceptOrAction : (acceptOrAction ? 'escort' : 'apologize');
+        if (action === 'escort') {
+          const preview = getNpcVisitRescuePreview({ npcId: npc.id, foeId: foe.id });
+          let costMsg = '';
+          if (preview && preview.pillKey && p.pills[preview.pillKey] > 0) {
+            p.pills[preview.pillKey] -= 1;
+            costMsg = `1 枚【${preview.pillName}】`;
+          } else {
+            const sCost = preview ? preview.stoneCost : Math.round(40 * GameConfig.REALMS[p.realmIndex].priceMult);
+            if (p.spiritStones < sCost) {
+              return { retry: true, title: '灵石与丹药不足', msg: `手头暂无可用丹药，且掩护灵石不足 ${GameUtils.formatNumber(sCost)} 枚！请改选其他途径。` };
+            }
+            p.spiritStones -= sCost;
+            costMsg = `${GameUtils.formatNumber(sCost)} 灵石`;
+          }
+          applyInjury(npc, 1);
+          const bondGain = GameUtils.randInt(10, 15);
+          p.npcBonds[npc.id] = GameUtils.clamp(getNpcBond(npc.id) + bondGain, -100, 100);
+          addLog(state.year, 'player', `【掩护脱险】${p.name}耗费 ${costMsg}助重创的${npc.name}隐匿遁走避开强敌，情义 +${bondGain}！`);
+          saveToStorage();
+          return { title: `接应脱险 · ${npc.name}`, msg: `你果断动用 <b>${costMsg}</b>替${npc.name}稳住伤势并布下障眼遁符，助其安全避开追杀！${npc.name}深感雪中送炭之情（好感 <b>+${bondGain}</b>）。` };
+        }
+        if (action === 'array') {
+          const battleRes = resolveDuel(p, foe, true, { allowHomeDefense: true });
+          if (battleRes.outcomeType === 'player_dead') {
+            p.alive = false; p.deathReason = `呼唤大阵庇护${npc.name}时仍遭强敌${foe.name}格杀`;
+            inscribeHallOfFame(p); saveToStorage();
+            return { fought: true, title: '护友陨落', enemy: foe, battleRes };
+          }
+          if (battleRes.winner && battleRes.winner.id === 'player') {
+            if (battleRes.outcomeType === 'killed') {
+              if (state.rogueNpcs.some(r => r.id === foe.id) || state.npcs.some(n => n.id === foe.id)) {
+                battleRes.lootInfo = handleNpcKilledByPlayer(foe);
+              }
+            }
+            p.npcBonds[npc.id] = GameUtils.clamp(getNpcBond(npc.id) + 25, -100, 100);
+            battleRes.aftermath = (battleRes.aftermath || '') + `<br><b>依托大阵强撼强敌！${npc.name}感激涕零（好感 +25）！</b>`;
+            addLog(state.year, 'player', `【大阵护友】${p.name}借宗门大阵击退追杀${npc.name}的强敌，情义大增 +25！`);
+          }
+          saveToStorage();
+          return { fought: true, title: `大阵合围 · ${foe.name}`, enemy: foe, battleRes };
+        }
+        // 'apologize' 诚恳告罪
+        applyInjury(npc, 2);
+        const isSinister = (npc.morality || 0) < -20;
+        const pen = isSinister ? GameUtils.randInt(10, 15) : (Math.random() < 0.5 ? 5 : 0);
+        p.npcBonds[npc.id] = GameUtils.clamp(getNpcBond(npc.id) - pen, -100, 100);
+        addLog(state.year, 'player', `【量力辞援】面对高出两阶以上的追兵，${p.name}诚恳向${npc.name}告罪未敢盲目送死（好感 ${pen > 0 ? `-${pen}` : '未降'}）。`);
+        saveToStorage();
+        return {
+          title: isSinister ? '心生嫌隙' : '坦诚相谅',
+          msg: isSinister
+            ? `你实言相告实力悬殊难敌强仇，性格阴戾的${npc.name}虽勉强脱身却仍迁怒于你（好感 <b>-${pen}</b>）。`
+            : `双方修为鸿沟太大，${npc.name}通情达理地理解你的处境并未强求（好感 ${pen > 0 ? `<b>-${pen}</b>` : '<b>无损</b>'}）。`
+        };
+      }
+
+      // 同阶/高 1 阶拒绝：按普通拒援小幅降好感（-15）
+      if (!acceptOrAction) {
         applyInjury(npc, 3);
         const curBond = getNpcBond(npc.id);
-        p.npcBonds[npc.id] = GameUtils.clamp(curBond - 45, -100, 100);
-        addLog(state.year, 'player', `【见死不救】你拒绝援救危难中的${npc.name}，双方情义大损（好感 -45）！`);
+        p.npcBonds[npc.id] = GameUtils.clamp(curBond - 15, -100, 100);
+        addLog(state.year, 'player', `【辞谢赴援】你婉拒驰援${npc.name}，双方好感 -15。`);
         saveToStorage();
-        return { title: '冷血袖手 · 情义破裂', msg: `你闭门不出未去驰援，${npc.name}九死一生逃脱后重伤 3 年，对你心灰意冷（好感 <b>-45</b>）！` };
+        return { title: '辞谢出战 · 情义受损', msg: `你闭门未出，${npc.name}负伤脱逃后对你颇感失望（好感 <b>-15</b>）。` };
       }
-      const foe = ev.foe || createNpc({ sectId: null, realmIndex: Math.min(7, Math.max(0, npc.realmIndex)), subStage: GameUtils.randInt(0, 2), customMorality: -65, regionId: p.regionId, tileIndex: p.tileIndex });
-      const battleRes = resolveDuel(p, foe, true);
+      // 同阶/高 1 阶联手迎敌：求援者以伤残 60%~70% 战力并肩参战
+      const allyRatio = GameUtils.randFloat(0.60, 0.70);
+      const allyContrib = Math.max(1, Math.round(calcCombatPower(npc) * allyRatio));
+      const battleRes = resolveDuel(p, foe, true, {
+        allowHomeDefense: true,
+        rescueAlly: { npc, contrib: allyContrib, ratioPct: Math.round(allyRatio * 100) }
+      });
       if (battleRes.outcomeType === 'player_dead') {
         p.alive = false; p.deathReason = `驰援${npc.name}时遭截杀身亡`;
         inscribeHallOfFame(p); saveToStorage();
@@ -7062,14 +7682,14 @@ window.GameEngine = (() => {
           }
         }
         p.npcBonds[npc.id] = GameUtils.clamp(getNpcBond(npc.id) + 25, -100, 100);
-        battleRes.aftermath = (battleRes.aftermath || '') + `<br><b>力挽狂澜！${npc.name}对你感激涕零（好感 +25）！</b>`;
-        addLog(state.year, 'player', `【雪中送炭】${p.name}击退围杀${npc.name}的恶修，情义大增 +25！`);
+        battleRes.aftermath = (battleRes.aftermath || '') + `<br><b>并肩破敌！${npc.name}对你感激涕零（好感 +25）！</b>`;
+        addLog(state.year, 'player', `【并肩破敌】${p.name}与${npc.name}联手击退恶修，情义大增 +25！`);
       }
       saveToStorage();
-      return { fought: true, title: `赴援破敌 · ${foe.name}`, enemy: foe, battleRes };
+      return { fought: true, title: `并肩破敌 · ${foe.name}`, enemy: foe, battleRes };
     }
     // 'outing' 同游邀约（55% 机缘获益 · 25% 骗局/毒障风险 · 20% 劫修伏击或恶意同游反水）
-    if (!accept) return { title: '婉拒同游', msg: `你以潜修要紧为由婉拒了${npc.name}的同游之邀。` };
+    if (!acceptOrAction) return { title: '婉拒同游', msg: `你以潜修要紧为由婉拒了${npc.name}的同游之邀。` };
     const outingRoll = Math.random();
     if (outingRoll < 0.55) {
       const stones = Math.round(60 * GameConfig.REALMS[p.realmIndex].priceMult);
@@ -7107,7 +7727,7 @@ window.GameEngine = (() => {
       if (!npc.relations.enemyIds.includes('player')) npc.relations.enemyIds.push('player');
       if (!p.relations.enemyIds.includes(npc.id)) p.relations.enemyIds.push(npc.id);
     }
-    const bRes = resolveDuel(enemy, p, true);
+    const bRes = resolveDuel(enemy, p, true, { allowHomeDefense: true });
     if (bRes.outcomeType === 'killed' && bRes.winner.id === 'player') {
       bRes.lootInfo = handleNpcKilledByPlayer(enemy);
     } else if (bRes.outcomeType === 'player_dead') {
@@ -7250,45 +7870,28 @@ window.GameEngine = (() => {
     if (p.morality < -60) p.bounty = (p.bounty || 0) + 8;
     else if (p.morality >= 0 && (p.bounty || 0) > 0) p.bounty = Math.max(0, p.bounty - 3);
 
-    // 2. 年俸产出（散修零底薪；宗门收入严格来自真实财政分红）
+    // 2. 年俸产出（与 getPlayerYearlyProjection 共用同一套底层纯函数计算）
     const playerSect = p.sectId ? getSect(p.sectId) : null;
-    let income = GameConfig.ROGUE_INCOME_BY_REALM[p.realmIndex] || 0;
-    if (playerSect && playerSect.alive) {
-      const econ = getSectEconomyBreakdown(playerSect.id);
-      if (econ.memberDividends && econ.memberDividends.player !== undefined) {
-        income = econ.memberDividends.player;
-      } else if (p.role === '掌门') income = econ.leaderDividend;
-      else if (p.role === '太上长老') income = econ.grandElderDividendEach;
-      else if (p.role === '长老') income = econ.elderDividendEach;
-      else if (playerSect.saintChildId === 'player') income = econ.saintDividend;
-      else income = econ.actualPerDisciple;
-    }
-    p.spiritStones += income;
+    const yearlyProj = computePlayerYearlyEconomyAndCult(effMode);
+    p.spiritStones += yearlyProj.stoneIncome;
 
-    // 散修/租用洞府年租与灵脉修炼加成
-    let caveRentalMult = 1.0;
+    // 散修/租用洞府年租扣除
     if (p.caveRental) {
-      const rCost = p.caveRental.yearlyCost || getCaveRentCost(p.caveRental.tier);
+      const rCost = yearlyProj.caveCost;
       if (p.spiritStones >= rCost) {
         p.spiritStones -= rCost;
-        if (p.regionId === p.caveRental.regionId && p.tileIndex === p.caveRental.tileIndex) {
-          caveRentalMult = p.caveRental.mult || 1.2;
-        }
       } else {
         addLog(state.year, 'player', `【洞府欠租】灵石不足以支付「${p.caveRental.name}」年租（${rCost}灵石），洞府已被收回。`);
         p.caveRental = null;
       }
     }
 
-    // 3. 主角年度修炼（四种行为模式效率分化 + 正向乘区软上限，瓶颈停修免耗）
+    // 3. 主角年度修炼（共用投影公式，瓶颈停修免耗）
     let justHitBottleneck = false;
-    const pRegion = getRegionConfig(p.regionId);
     const cultModeEff = effMode === 'seclusion' ? 1.0 : (effMode === 'idle' ? 0.10 : (effMode === 'travel' ? 0.05 : 0));
-    const upkeepModeMult = effMode === 'seclusion' ? 1.0 : (effMode === 'idle' ? 0.15 : 0);
 
     if (p.subStage < 3 && cultModeEff > 0) {
-      const upkeepInfo = getPlayerUpkeepInfo();
-      const actualUpkeep = Math.round(upkeepInfo.actual * upkeepModeMult);
+      const actualUpkeep = yearlyProj.upkeepCost;
       let canCultivate = true;
       if (p.realmIndex >= 1 && actualUpkeep > 0) {
         if (p.spiritStones >= actualUpkeep) {
@@ -7303,31 +7906,8 @@ window.GameEngine = (() => {
       }
 
       if (canCultivate) {
-        const pTerr = playerSect ? getSectTerritoryBonuses(playerSect.id) : null;
-        const pHall = playerSect ? getSectHallBonuses(playerSect) : null;
-        const arrayCultMult = (playerSect && !playerSect.arrayShattered) ? (1 + (Math.max(1, playerSect.arrayLevel || 1) - 1) * 0.02) : 1.0;
-        const sectCultMult = (playerSect && !playerSect.fiscalDeficit)
-          ? (playerSect.cultSpeedMult * (1 + pTerr.cultBonus + (pHall ? pHall.yanwuCultBonus : 0)) * arrayCultMult)
-          : 1.0;
-        const rootCultMult = p.spiritRoot ? p.spiritRoot.cultMult : 1.0;
         const gfGap = p.gongfa ? getGongfaTierGap(p, p.gongfa) : 0;
-        const gongfaElemBonus = (p.gongfa && isItemElementMatched(p, p.gongfa)) ? 0.20 : 0;
-        const gongfaCultBase = p.gongfa ? (gfGap >= 1 ? p.gongfa.cultBonus * 0.50 : p.gongfa.cultBonus) : 0;
-        const gongfaCultMult = p.gongfa ? (1 + gongfaCultBase + gongfaElemBonus) : 1.0;
-        const masterNpc = p.relations.masterId ? getNpcById(p.relations.masterId) : null;
-        const masterBonus = (masterNpc && masterNpc.realmIndex > p.realmIndex) ? 0.12 : 0;
-        const aliveSpouses = (p.relations.spouseIds && p.relations.spouseIds.length > 0 ? p.relations.spouseIds : (p.relations.spouseId ? [p.relations.spouseId] : []))
-          .filter(id => Boolean(getNpcById(id)));
-        const spouseBonus = aliveSpouses.length > 0 ? Math.min(0.30, 0.15 + (aliveSpouses.length - 1) * 0.04) : 0;
-        const regCultMult = upkeepInfo ? upkeepInfo.cultRegionMult : 1.0;
-        const saintMult = (playerSect && playerSect.saintChildId === 'player') ? 1.20 : 1.0;
-        const exclMult = (p.realmExclusionYears || 0) > 0 ? 0.80 : 1.0;
-        const rawMult = rootCultMult * sectCultMult * gongfaCultMult * (1 + masterBonus + spouseBonus) * regCultMult * caveRentalMult * saintMult;
-        const effMult = rawMult <= 5.5 ? rawMult : Math.min(8.0, 5.5 + (rawMult - 5.5) * 0.25);
-        const auraMult = (pRegion && pRegion.inDecline) ? 0.65 : 1.0;
-        const rogueLowTierMult = (!playerSect && p.realmIndex >= 2 && pRegion && pRegion.regionTier === 1) ? 0.50 : 1.0;
-        const baseGain = Math.round(10 * Math.pow(1.20, p.realmIndex));
-        const gain = Math.max(1, Math.round(baseGain * effMult * auraMult * rogueLowTierMult * cultModeEff * exclMult));
+        const gain = yearlyProj.expGain;
         const prevSub = p.subStage;
         addPlayerExp(gain);
         if (prevSub < 3 && p.subStage === 3) justHitBottleneck = true;
@@ -7486,7 +8066,7 @@ window.GameEngine = (() => {
         npc.age += 1;
         if (npc.age >= npc.lifespan) {
           const sectObj = npc.sectId ? sectById[npc.sectId] : null;
-          addLog(state.year, 'break', `【坐化归尘】${sectObj ? `${sectObj.name}${npc.role}` : '散修'}${npc.name}（${GameUtils.formatRealm(npc.realmIndex, npc.subStage)}）大限坐化。`);
+          addLog(state.year, 'break', `【坐化归尘】${sectObj ? `${sectObj.name}${npc.role}` : '散修'}${npc.name}（${GameUtils.formatRealm(npc.realmIndex, npc.subStage)}）大限坐化。`, npc.realmIndex >= 3 ? 'major' : 'minor');
           checkDeathbedInheritance(npc);
           deadOnAgeIds.push(npc.id);
           continue;
@@ -7727,7 +8307,7 @@ window.GameEngine = (() => {
                 const claimed = vault.items.splice(matchIdx, 1)[0];
                 if (claimed.kind === 'gongfa') npc.gongfa = claimed;
                 else npc.fabao = claimed;
-                addLog(state.year, 'sect', `【宝库授器】${sectObj.name}${npc.role}「${npc.name}」自宗门宝库领用契合${claimed.gradeName}${claimed.kind === 'gongfa' ? '功法' : '法宝'}【${claimed.name}】！`);
+                addLog(state.year, 'sect', `【宝库授器】${sectObj.name}${npc.role}「${npc.name}」自宗门宝库领用契合${claimed.gradeName}${claimed.kind === 'gongfa' ? '功法' : '法宝'}【${claimed.name}】！`, 'minor');
               }
             }
           }
@@ -7874,7 +8454,7 @@ window.GameEngine = (() => {
                 const rName = GameConfig.REALMS[npc.realmIndex].name;
                 addBiography(npc, `闭关破境成功${hasPill ? '（得破境丹相助）' : ''}，晋入【${rName}期】。`, npc.realmIndex >= 3);
                 if (npc.realmIndex >= 6) addChronicle(npc.regionId, `【大能诞生】${sectObj ? sectObj.name : '散修'}${npc.name}破境成为${rName}期巨擘！`);
-                addLog(state.year, 'break', `【破境飞跃】${sectObj ? sectObj.name : '散修'}${npc.name}${hasPill ? '服下破境丹' : '闭关'}突破至【${GameUtils.formatRealm(npc.realmIndex, 0)}】！`);
+                addLog(state.year, 'break', `【破境飞跃】${sectObj ? sectObj.name : '散修'}${npc.name}${hasPill ? '服下破境丹' : '闭关'}突破至【${GameUtils.formatRealm(npc.realmIndex, 0)}】！`, npc.realmIndex >= 4 || (sectObj && sectObj.id === p.sectId) ? 'major' : 'minor');
               } else {
                 applyInjury(npc, GameUtils.randInt(2, 4));
                 npc.daoInjury = (npc.daoInjury || 0) + 1;
@@ -7882,7 +8462,7 @@ window.GameEngine = (() => {
                 const failPct = npc.realmIndex <= 1 ? 0.06 : (npc.realmIndex <= 3 ? 0.10 : 0.15);
                 npc.age += Math.max(2, Math.round(GameConfig.REALMS[npc.realmIndex].lifespan * failPct));
                 if (npc.age >= npc.lifespan) {
-                  addLog(state.year, 'break', `【冲关坐化】${npc.name}冲关失败坐化。`);
+                  addLog(state.year, 'break', `【冲关坐化】${npc.name}冲关失败坐化。`, 'minor');
                   deadOnAgeIds.push(npc.id);
                   continue;
                 }
@@ -7945,7 +8525,7 @@ window.GameEngine = (() => {
             addBiography(killer, stolenFabao ? `暗算斩杀${victim.name}，夺走${stolenFabao.gradeName}法宝「${stolenFabao.name}」。` : `暗算斩杀${victim.name}，对手本命法宝已在绝境中碎裂。`, true);
             applyKarmaOnKill(victim, killer);
             cleanupDeadEntityRefs(victim.id);
-            addLog(state.year, 'break', `【黑吃黑】${killer.name}在${getRegionConfig(killer.regionId).name}·${getTile(killer.regionId, killer.tileIndex).name}斩杀${victim.name}${stolenFabao ? `，夺走「${stolenFabao.name}」` : ''}！`);
+            addLog(state.year, 'break', `【黑吃黑】${killer.name}在${getRegionConfig(killer.regionId).name}·${getTile(killer.regionId, killer.tileIndex).name}斩杀${victim.name}${stolenFabao ? `，夺走「${stolenFabao.name}」` : ''}！`, killer.realmIndex >= 4 || victim.realmIndex >= 4 ? 'major' : 'minor');
           } else if (duel.outcomeType === 'killed' && duel.winner.id === victim.id) {
             deadByBetrayalIds.add(killer.id);
             if (killer.sectId) handleSaintChildKilled(killer, victim, killer.sectId);
@@ -8005,7 +8585,7 @@ window.GameEngine = (() => {
           addBiography(actor, `与${partner.name}结为双修道侣。`, false);
           addBiography(partner, `与${actor.name}结为双修道侣。`, false);
           if (actor.realmIndex >= 2 || (p.npcBonds && (actor.id in p.npcBonds || partner.id in p.npcBonds))) {
-            addLog(state.year, 'sect', `【仙侣佳话】${actor.name}与${partner.name}志趣相投，结为双修道侣。`);
+            addLog(state.year, 'sect', `【仙侣佳话】${actor.name}与${partner.name}志趣相投，结为双修道侣。`, 'minor');
           }
         } else if (!partner.relations.masterId && actor.realmIndex >= partner.realmIndex + 1 && actor.realmIndex <= partner.realmIndex + 2 && (actor.relations.apprenticeIds || []).length < 3 && Math.random() < 0.14) {
           actor.relations.apprenticeIds.push(partner.id);
@@ -8013,7 +8593,7 @@ window.GameEngine = (() => {
           addBiography(actor, `收${partner.name}为门下亲传弟子。`, false);
           addBiography(partner, `拜入${actor.name}门下修行。`, false);
           if (actor.sectId === p.sectId || actor.realmIndex >= 3) {
-            addLog(state.year, 'sect', `【薪火相传】${actor.name}收${partner.name}为亲传弟子，悉心教导。`);
+            addLog(state.year, 'sect', `【薪火相传】${actor.name}收${partner.name}为亲传弟子，悉心教导。`, 'minor');
           }
         }
       }
@@ -8110,7 +8690,7 @@ window.GameEngine = (() => {
             absorbedAny = true;
             const tag = oldTitle.includes('覆灭') ? '旧宗遗孤归附' : (oldTitle.includes('叛逃') || oldTitle.includes('逐出') ? '戴罪改投' : '散修归宗');
             addBiography(pick, `响应【${sect.name}】招贤纳士，${tag}拜入山门成为${pick.role}。`, false);
-            addLog(state.year, 'sect', `【${tag}】${oldTitle ? oldTitle + ' ' : '散修 '}「${pick.name}」投靠${sect.name}并正式拜入山门！`);
+            addLog(state.year, 'sect', `【${tag}】${oldTitle ? oldTitle + ' ' : '散修 '}「${pick.name}」投靠${sect.name}并正式拜入山门！`, 'minor');
             absorbed = true;
           }
           if (absorbed) continue;
@@ -8156,7 +8736,7 @@ window.GameEngine = (() => {
           state.npcs.push(pick);
           rerankSect(sect.id, true);
           addBiography(pick, `受【${sect.name}】破格礼聘入宗，授职【${pick.role}】。`, true);
-          addLog(state.year, 'sect', `【破格礼聘】${sect.name}礼聘高阶散修「${pick.name}」入宗出任【${pick.role}】！`);
+          addLog(state.year, 'sect', `【破格礼聘】${sect.name}礼聘高阶散修「${pick.name}」入宗出任【${pick.role}】！`, sect.id === p.sectId ? 'major' : 'minor');
         }
       }
 
@@ -8235,7 +8815,7 @@ window.GameEngine = (() => {
       sect.treasury = Math.min(50000000, Math.max(0, sect.treasury + netKeep));
       sect.fiscalDeficit = Boolean(econ.fiscalDeficit);
       if (sect.fiscalDeficit && Math.random() < 0.08) {
-        addLog(state.year, 'sect', `【宗门赤字】${sect.name}护山大阵与高阶奉养入不敷出，弟子供奉减半且修炼增益暂失！`);
+        addLog(state.year, 'sect', `【宗门赤字】${sect.name}护山大阵与高阶奉养入不敷出，弟子供奉减半且修炼增益暂失！`, sect.id === p.sectId ? 'major' : 'minor');
       }
 
       // 贮宝堂年度自动采购（仅限固定价破境/温脉丹；玩家任掌门且未开启自动采购时跳过，彻底杜绝掌门库房乱烧钱）
@@ -8295,14 +8875,14 @@ window.GameEngine = (() => {
           if (sect.treasury >= repCost + Math.round(safeLine * 0.4)) {
             sect.treasury -= repCost;
             sect.arrayShattered = false;
-            addLog(state.year, 'sect', `【大阵重筑】${sect.name}动用底蕴 ${GameUtils.formatNumber(repCost)} 修复了护山大阵！`);
+            addLog(state.year, 'sect', `【大阵重筑】${sect.name}动用底蕴 ${GameUtils.formatNumber(repCost)} 修复了护山大阵！`, sect.id === p.sectId ? 'major' : 'minor');
           }
         } else if ((sect.arrayLevel || 1) < 10 && sect.treasury > safeLine * 2.5 && Math.random() < 0.08) {
           const arrCost = getArrayUpgradeCost(sect);
           if (sect.treasury - arrCost > safeLine * 1.5) {
             sect.treasury -= arrCost;
             sect.arrayLevel = (sect.arrayLevel || 1) + 1;
-            addLog(state.year, 'sect', `【阵道精进】${sect.name}耗资 ${GameUtils.formatNumber(arrCost)} 将护山大阵升级至 Lv.${sect.arrayLevel}！`);
+            addLog(state.year, 'sect', `【阵道精进】${sect.name}耗资 ${GameUtils.formatNumber(arrCost)} 将护山大阵升级至 Lv.${sect.arrayLevel}！`, sect.id === p.sectId ? 'major' : 'minor');
           }
         } else if (sect.treasury > safeLine * 2 && Math.random() < 0.08) {
           const ownedForArr = getSectOwnedTiles(sect.id).filter(o => o.tileIndex !== sect.homeTileIndex || o.regionId !== sect.regionId);
@@ -8310,8 +8890,9 @@ window.GameEngine = (() => {
             const aInfo = getTileArrayUpgradeInfo(o.regionId, o.tileIndex);
             if (aInfo.canUpgrade && sect.treasury - aInfo.cost > safeLine * 1.5) {
               sect.treasury -= aInfo.cost;
+              if (!o.tile.arrayType) o.tile.arrayType = o.tile.type === 'vein' && Math.random() < 0.35 ? 'sixiang' : 'xuanwu';
               o.tile.arrayLevel = aInfo.nextLevel;
-              addLog(state.year, 'sect', `【领地布阵】${sect.name}耗资 ${GameUtils.formatNumber(aInfo.cost)} 为「${o.tile.name}」修筑守御法阵至 Lv.${aInfo.nextLevel}！`);
+              addLog(state.year, 'sect', `【领地布阵】${sect.name}耗资 ${GameUtils.formatNumber(aInfo.cost)} 为「${o.tile.name}」修筑${getTileArrayTypeMeta(o.tile.arrayType).name}至 Lv.${aInfo.nextLevel}！`, 'minor');
               break;
             }
           }
@@ -8396,7 +8977,7 @@ window.GameEngine = (() => {
         if (neutralTargets.length > 0) {
           const pick = neutralTargets[GameUtils.randInt(0, neutralTargets.length - 1)];
           sect.treasury -= claimCost; regTiles[pick].owner = sect.id;
-          addLog(state.year, 'sect', `【开疆拓土】${sect.name}插旗占领${getRegionConfig(sect.regionId).name}·${regTiles[pick].name}。`);
+          addLog(state.year, 'sect', `【开疆拓土】${sect.name}插旗占领${getRegionConfig(sect.regionId).name}·${regTiles[pick].name}。`, sect.id === p.sectId ? 'major' : 'minor');
         }
       }
 
@@ -8750,7 +9331,20 @@ window.GameEngine = (() => {
                 }
               } else {
                 const champion = getNpcsAtLocation(p.regionId, p.tileIndex).filter(n => n.sectId === ownSect.id && !n.isSecludedAncestor && n.status !== '秘境中').sort((a, b) => calcCombatPower(b) - calcCombatPower(a))[0] || p;
-                const battleRes = resolveDuel(champion, pursuer, true);
+                const homeTile = getTile(p.regionId, p.tileIndex);
+                let duelOpts = {};
+                if (champion.isPlayer) {
+                  duelOpts = { allowHomeDefense: true };
+                } else {
+                  const jd = computeJointDefenseAtTile(p.regionId, p.tileIndex, ownSect.id, pursuer.realmIndex, pursuer);
+                  if (jd.count >= 2 && jd.jointPower > calcCombatPower(champion)) {
+                    duelOpts = {
+                      jointDefenseOverride: { count: jd.count, jointPower: jd.jointPower, arrayMult: jd.arrayMult, leadDefender: champion },
+                      ignoreRealmSuppression: Boolean(isCombatTileArray(homeTile) && jd.count >= 3 && jd.arrayMult > 1.0)
+                    };
+                  }
+                }
+                const battleRes = resolveDuel(champion, pursuer, true, duelOpts);
                 if (battleRes.outcomeType === 'player_dead') {
                   p.alive = false; p.deathReason = p.deathReason || `坐镇${ownSect.name}迎战${hSect.name}强敌${pursuer.name}时陨落`;
                   if (state.lastDeathReport) state.lastDeathReport.reason = p.deathReason;
@@ -8773,7 +9367,7 @@ window.GameEngine = (() => {
             }
           }
 
-          const battleRes = resolveDuel(pursuer, p, true);
+          const battleRes = resolveDuel(pursuer, p, true, { allowHomeDefense: true });
           if (battleRes.outcomeType === 'killed' && battleRes.winner.id === 'player') {
             battleRes.lootInfo = handleNpcKilledByPlayer(pursuer);
           } else if (battleRes.outcomeType === 'player_dead') {
@@ -8800,7 +9394,7 @@ window.GameEngine = (() => {
           const nemesis = pickPool[GameUtils.randInt(0, pickPool.length - 1)];
           p.nemesisCooldown = getOppressionCooldownLen(p.realmIndex);
           nemesis.regionId = p.regionId; nemesis.tileIndex = p.tileIndex; rebuildSpatialIndex();
-          const battleRes = resolveDuel(nemesis, p, true);
+          const battleRes = resolveDuel(nemesis, p, true, { allowHomeDefense: true });
           if (battleRes.outcomeType === 'killed' && battleRes.winner.id === 'player') { battleRes.lootInfo = handleNpcKilledByPlayer(nemesis); }
           else if (battleRes.outcomeType === 'player_dead') {
             p.alive = false; p.deathReason = p.deathReason || `遭死敌【${nemesis.name}】寻仇格杀`;
@@ -9674,8 +10268,10 @@ window.GameEngine = (() => {
   function resolveHaremJealousy(ev, choice) {
     const p = state.player;
     if (!ev || !p || !p.alive) return { ok: false, title: '后宅风波', msg: '风波已平。' };
-    const spA = ev.spouseA ? getNpcById(ev.spouseA.id) : null;
-    const spB = ev.spouseB ? getNpcById(ev.spouseB.id) : null;
+    const spAId = ev.spouseAId || (ev.spouseA && ev.spouseA.id);
+    const spBId = ev.spouseBId || (ev.spouseB && ev.spouseB.id);
+    const spA = spAId ? getNpcById(spAId) : null;
+    const spB = spBId ? getNpcById(spBId) : null;
     if (!spA && !spB) return { ok: true, title: '后宅风波', msg: '故人已散，风波自息。' };
     const pacifyCost = ev.pacifyCost || Math.max(40, Math.round(120 * GameConfig.REALMS[p.realmIndex].priceMult));
     const divorceNotices = [];
@@ -9811,6 +10407,24 @@ window.GameEngine = (() => {
       }
     }
 
+    const oldMemId = `prev_player_${state.year}_${Math.random().toString(36).slice(2, 6)}`;
+    if (!state.memorialArchive) state.memorialArchive = {};
+    const oldSect = oldP.sectId ? getSect(oldP.sectId) : null;
+    state.memorialArchive[oldMemId] = {
+      id: oldMemId,
+      name: oldP.name,
+      gender: oldP.gender || 'male',
+      sectName: oldSect ? oldSect.name : '散修',
+      role: oldP.role || '散修',
+      realmText: GameUtils.formatRealm(oldP.realmIndex, oldP.subStage),
+      rootTier: oldP.spiritRoot ? oldP.spiritRoot.tier : 'wei',
+      rootName: oldP.spiritRoot ? oldP.spiritRoot.subtypeName : '未知灵根',
+      age: oldP.age,
+      deathYear: state.year,
+      biography: [...(oldP.biography || [])]
+    };
+    state.knownNames[oldMemId] = oldP.name;
+
     const newStones = Math.floor((oldP.spiritStones || 0) * 0.5) + GameUtils.randInt(40, 120);
     const bio = [...(heir.biography || [])];
     bio.push({ year: state.year, text: `承接${relLabel}【${oldP.name}】兵解传功衣钵，续写此世仙途！`, critical: true });
@@ -9848,6 +10462,12 @@ window.GameEngine = (() => {
           : (heir.relations.spouseId ? [heir.relations.spouseId] : [])).filter(x => x !== 'player'),
         enemyIds: Array.from(mergedEnemies)
       },
+      archivedRelations: {
+        masterIds: !isSpouse ? [oldMemId] : [],
+        apprenticeIds: [],
+        spouseIds: isSpouse ? [oldMemId] : [],
+        childIds: []
+      },
       biography: bio, fatedRivalId: null, nemesisCooldown: 5, oppressionCooldown: 5,
       nextTournamentYear: state.year + 25,
       alive: true, ascended: false, hallInscribed: false, peakCombatPower: 0, deathReason: '', exploredThisYear: false,
@@ -9862,6 +10482,7 @@ window.GameEngine = (() => {
     delete state.player.unlockedIntel[heir.id];
     registerKnownName(state.player);
     assignFatedRival(true);
+    state.pendingEvent = null;
     if (state.player.sectId) rerankSect(state.player.sectId, true);
     rebuildSpatialIndex();
     state.viewRegionId = state.player.regionId; state.selectedTileIndex = state.player.tileIndex;
@@ -10050,6 +10671,7 @@ window.GameEngine = (() => {
       p.relations.spouseIds.unshift(p.relations.spouseId);
     }
     syncPlayerSpouseFields(p);
+    ensureArchivedRelations(p);
     for (const ch of p.children) {
       if (ch && ch.gender !== 'male' && ch.gender !== 'female') {
         const hasHint = ch.name && (GameConfig.FEMALE_CHAR_HINTS || []).some(h => ch.name.includes(h));
@@ -10071,6 +10693,7 @@ window.GameEngine = (() => {
     target.militaryAccess = target.militaryAccess && typeof target.militaryAccess === 'object' ? target.militaryAccess : {};
     target.recentWarReports = Array.isArray(target.recentWarReports) ? target.recentWarReports : [];
     target.lastDeathReport = target.lastDeathReport || null;
+    if (target.pendingEvent === undefined) target.pendingEvent = null;
     target.memorialArchive = target.memorialArchive && typeof target.memorialArchive === 'object' ? target.memorialArchive : {};
     target.lastUsurpYearByRegion = target.lastUsurpYearByRegion && typeof target.lastUsurpYearByRegion === 'object' ? target.lastUsurpYearByRegion : {};
     for (const s of (target.sects || [])) {
@@ -10099,6 +10722,7 @@ window.GameEngine = (() => {
       if (n.daoInjury === undefined) n.daoInjury = 0;
       if (n.breakPity === undefined) n.breakPity = 0;
       if (n.lastTalkYear === undefined) n.lastTalkYear = 0;
+      if (n.lastSeekDaoYear === undefined) n.lastSeekDaoYear = 0;
       if (n.lastSparYear === undefined) n.lastSparYear = 0;
       if (n.lastTeachYear === undefined) n.lastTeachYear = 0;
       if (n.bounty === undefined) n.bounty = 0;
@@ -10126,6 +10750,7 @@ window.GameEngine = (() => {
           t.veinGrade = 'mid'; t.veinGradeLabel = '中品灵脉'; t.veinMult = 1.0;
         }
         if (t.arrayLevel === undefined) t.arrayLevel = t.type === 'sect' ? 1 : 0;
+        if (t.type !== 'sect' && (t.arrayLevel || 0) > 0 && !t.arrayType) t.arrayType = 'xuanwu';
       }
     }
     if (target === state) p.peakCombatPower = p.peakCombatPower || calcCombatPower(p);
@@ -10218,7 +10843,8 @@ window.GameEngine = (() => {
     getManhattanDistance, getTravelYears, getCrossRegionCost, getNpcsAtLocation, isSameLocation, isPlayerAtTianji,
     getSect, getSectOwnedTiles, getSectTerritoryBonuses, getSectEconomyBreakdown,
     getSectSafeLine, getSectSeatCaps, getArrayUpgradeCost, getArrayRepairCost, upgradeSectArray,
-    getTileArrayUpgradeInfo, upgradeTileArray, getTileArrayMultiplier,
+    getTileArrayUpgradeInfo, upgradeTileArray, getTileArrayMultiplier, getTileArrayTypeMeta, isCombatTileArray, TILE_ARRAY_TYPES,
+    setPendingEvent, getPendingEvent, clearPendingEvent, addLog, getPlayerArchivedRelations, getPlayerYearlyProjection, getCombatBreakdown, getExpeditionCostBreakdown, getNpcVisitRescuePreview,
     getTileVeinUpgradeInfo, upgradeTileVein,
     ensureSectHalls, getSectHallBonuses, getHallUpgradeCost, upgradeSectHall, setSectHallRatios, adjustSectHallRatio, proposeSectHallAdjustment,
     ensureSectVault, getSectContribUnitPrice, getSectExchangeCost, setSectRecruitPolicy,

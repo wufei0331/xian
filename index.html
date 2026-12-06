@@ -919,6 +919,44 @@
         transition-duration: 0.01ms !important;
       }
     }
+
+    /* 挂起未决事件提醒印章 & 全局只读巡查模式 */
+    .pending-event-badge {
+      background: var(--seal-red) !important;
+      color: #fff !important;
+      border-color: var(--crimson-border) !important;
+      font-weight: 700;
+      animation: pendingPulse 1.8s ease-in-out infinite;
+    }
+    @keyframes pendingPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(168, 42, 42, 0.35); }
+      50% { box-shadow: 0 0 0 5px rgba(168, 42, 42, 0); }
+    }
+    body.is-pending-event .app-masthead {
+      border-bottom: 1.5px solid var(--crimson-border);
+    }
+    .pending-readonly-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 12px;
+      background: rgba(168, 42, 42, 0.12);
+      border-bottom: 1px solid var(--crimson-border);
+      color: var(--crimson-text);
+      font-size: calc(12px * var(--ui-scale));
+      flex-shrink: 0;
+    }
+    body.is-pending-event .pending-readonly-banner { display: flex; }
+    .attribution-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+      margin-top: 6px;
+    }
+    @media (max-width: 640px) {
+      .attribution-grid { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body data-theme="day">
@@ -970,6 +1008,7 @@
         <button class="nav-underline-btn" id="tab-chronicle-btn" onclick="GameUI.switchCenterTab('chronicle')">九州编年史</button>
       </nav>
       <div class="masthead-right">
+        <button class="btn btn-sm btn-danger pending-event-badge" id="pending-event-badge-btn" onclick="GameUI.reopenPendingEvent()" style="display:none;" title="你有未决重大事件，点击继续抉择">⚠️ 待决事件</button>
         <button class="btn btn-sm" id="btn-my-sect-tab" onclick="GameUI.switchToPlayerSectTab()" style="display:none;">本宗</button>
         <button class="btn btn-sm" onclick="GameUI.focusPlayerTile()">定位</button>
         <button class="btn btn-sm" id="font-scale-btn" onclick="GameUI.cycleFontScale()" title="调节界面字号（标准/偏大/特大）">字·标准</button>
@@ -977,6 +1016,11 @@
         <button class="theme-toggle-btn" id="header-theme-btn" onclick="GameUI.toggleTheme()" title="切换昼夜界面"></button>
       </div>
     </header>
+
+    <div class="pending-readonly-banner" id="pending-readonly-banner">
+      <span id="pending-readonly-text">⚠️ 当前有未决重大事件，已切换至【只读巡查模式】（可切洲查探地图/宗门/修士信息，写操作已锁定）。</span>
+      <button class="btn btn-sm btn-danger" onclick="GameUI.reopenPendingEvent()">继续处理事件</button>
+    </div>
 
     <div class="mobile-player-bar" id="mobile-player-bar"></div>
     <div class="mobile-center-tabs" id="mobile-center-tabs">
@@ -1006,6 +1050,7 @@
                   <span class="muted-note tabular-nums" id="log-count-badge">0 / 300</span>
                 </div>
                 <div class="log-filters" id="log-filters">
+                  <button class="filter-btn active" id="log-major-btn" onclick="GameUI.toggleLogMajorOnly()" title="开启后默认隐藏路人闭关/突破/补货等琐事，仅展示重要事件">仅看要闻</button>
                   <button class="filter-btn active" data-filter="all" onclick="GameUI.setLogFilter('all')">全部</button>
                   <button class="filter-btn" data-filter="break" onclick="GameUI.setLogFilter('break')">突破与陨落</button>
                   <button class="filter-btn" data-filter="sect" onclick="GameUI.setLogFilter('sect')">宗门与领土</button>
@@ -1092,6 +1137,7 @@
   <div class="modal-backdrop" id="event-modal">
     <div class="modal-box" style="max-width:520px;">
       <div class="modal-header">
+        <button class="btn btn-sm" id="event-modal-back" style="display:none;" onclick="GameUI.goBackEventModal()">← 返回</button>
         <span class="modal-title" id="event-modal-title">事件提示</span>
         <button class="modal-close" onclick="GameUI.closeModal('event-modal')">×</button>
       </div>
@@ -1503,25 +1549,16 @@
       };
       const PAGE_SIZE = 12;
       let inGame = false;
-      let leftTab = 'main';   // 'main' | 'status' | 'clan'
-      let rightTab = 'tile';  // 'tile' | 'facility' | 'sect'
+      let leftTab = 'main';     // 'main' | 'status' | 'clan'
+      let rightTab = 'facility'; // 'facility' | 'npcs' | 'sect'
       let centerTab = 'map';
       let logFilter = 'all';
+      let logMajorOnly = true;
       let chronicleRegionFilter = 'all';
       let intelSearchQuery = '';
-      let pendingAdventure = null;
-      let pendingAmbush = null;
-      let pendingDraft = null;
-      let pendingDesperateSiege = null;
-      let pendingAiSurrender = null;
-      let pendingTourney = null;
-      let pendingBounty = null;
-      let pendingSecretConflict = null;
-      let pendingUltimatum = null;
-      let pendingProactiveApprentice = null;
-      let pendingProactiveMaster = null;
-      let pendingNpcVisit = null;
-      let pendingTribulation = null;
+      let modalReturnStack = [];
+      let currentEventModalKind = null;
+      let eventModalShowingPending = false;
       let modalTopZ = 1000;
       let tileFactionFilter = 'all';
       let collapsedFactionGroups = {};
@@ -1798,18 +1835,118 @@
           : '<span class="gender-male" title="男修">♂</span>';
       }
 
+      const SAFE_READONLY_ONCLICK_RE = /^GameUI\.(switch|selectTile|jumpToTile|focusPlayerTile|setLogFilter|toggleLogMajorOnly|setChronicleRegion|setTileNpcPage|setSectPage|setRoguePage|setTileFactionFilter|toggleFactionGroup|toggleExpandFactionGroup|openModal|closeModal|openNpcModal|goBackNpcModal|setNpcModalTab|openPlayerBioModal|openClanFamilyModal|openSectInspect|openMemorialModal|openChildInfoModal|openBagModal|openSaveSlotsModal|toggleMobileSheet|closeMobileSheets|openMobileAction|reopenPendingEvent|cycleFontScale|toggleTheme|goBackEventModal|onExportSave|onIntelSearch|showHallOfFameModal)/;
+
+      function isReadonlyOnclick(fnStr) {
+        const parts = (fnStr || '').split(';').map(x => x.trim()).filter(Boolean);
+        return parts.length > 0 && parts.every(part => SAFE_READONLY_ONCLICK_RE.test(part));
+      }
+
+      function hasPendingEvent() {
+        return Boolean(GameEngine.getPendingEvent && GameEngine.getPendingEvent());
+      }
+
+      function applyPendingEventWriteLock() {
+        const hasPending = hasPendingEvent();
+        if (document.body) document.body.classList.toggle('is-pending-event', hasPending);
+        const btn = document.getElementById('pending-event-badge-btn');
+        if (btn) btn.style.display = hasPending ? 'inline-flex' : 'none';
+
+        const lockRoots = [
+          document.getElementById('left-panel'),
+          document.getElementById('right-panel'),
+          document.getElementById('mobile-tile-strip'),
+          document.getElementById('seclude-popover'),
+          document.getElementById('bag-modal'),
+          document.getElementById('npc-modal'),
+          (!eventModalShowingPending ? document.getElementById('event-modal') : null)
+        ].filter(Boolean);
+
+        const s = GameEngine.getState();
+        const isAlive = Boolean(s && s.player && s.player.alive);
+        const dockYearBtn = document.getElementById('dock-year-btn');
+        const dockSecludeBtn = document.getElementById('dock-seclude-btn');
+        if (dockYearBtn) dockYearBtn.disabled = !isAlive || hasPending;
+        if (dockSecludeBtn) dockSecludeBtn.disabled = !isAlive || hasPending;
+
+        if (!hasPending) return;
+        for (const root of lockRoots) {
+          const btns = root.querySelectorAll('button[onclick]');
+          for (const b of btns) {
+            const fn = (b.getAttribute('onclick') || '').trim();
+            if (!isReadonlyOnclick(fn)) {
+              b.disabled = true;
+              if (!b.dataset.origTitle) b.dataset.origTitle = b.title || '';
+              b.title = '当前有未决重大事件（请点击顶栏【⚠️ 待决事件】完成抉择），写操作暂锁';
+            }
+          }
+        }
+      }
+
+      function renderPendingEventBanner() {
+        applyPendingEventWriteLock();
+      }
+
+      function gatePendingEvent() {
+        if (!hasPendingEvent()) return false;
+        reopenPendingEvent();
+        return true;
+      }
+
+      function pushModalReturnAnchor() {
+        const evModal = document.getElementById('event-modal');
+        if (!evModal || !evModal.classList.contains('open')) return;
+        if (eventModalShowingPending && hasPendingEvent()) {
+          modalReturnStack.push({ kind: 'pending' });
+        } else if (currentEventModalKind) {
+          modalReturnStack.push({ kind: currentEventModalKind });
+        }
+        if (modalReturnStack.length > 8) modalReturnStack.shift();
+      }
+
+      function updateEventModalBackBtn() {
+        const b = document.getElementById('event-modal-back');
+        if (b) b.style.display = modalReturnStack.length > 0 ? 'inline-flex' : 'none';
+      }
+
+      function goBackEventModal() {
+        if (modalReturnStack.length === 0) return;
+        const prev = modalReturnStack.pop();
+        if (prev.kind === 'pending') {
+          reopenPendingEvent();
+        } else if (prev.kind === 'clan_family') {
+          openClanFamilyModal(true);
+        } else if (prev.kind === 'player_bio') {
+          openPlayerBioModal(true);
+        }
+      }
+
       function openModal(id) {
         const el = document.getElementById(id);
         if (el) {
           modalTopZ += 1;
           el.style.zIndex = String(modalTopZ);
           el.classList.add('open');
+          if (id === 'event-modal') updateEventModalBackBtn();
         }
       }
       function closeModal(id) {
+        const s = GameEngine.getState();
+        if (id === 'gameover-modal' && s && s.player && !s.player.alive) return;
         const el = document.getElementById(id);
         if (el) el.classList.remove('open');
         if (id === 'npc-modal') npcModalHistory = [];
+        if (id === 'event-modal') {
+          modalReturnStack = [];
+          eventModalShowingPending = false;
+          currentEventModalKind = null;
+          updateEventModalBackBtn();
+          renderPendingEventBanner();
+          if (s && s.player && !s.player.alive) {
+            const goEl = document.getElementById('gameover-modal');
+            if (!goEl || !goEl.classList.contains('open')) showGameOverModal();
+          }
+        }
       }
 
       function renderPlayerLink(labelOverride = null) {
@@ -1974,13 +2111,16 @@
         renderAll();
       }
 
-      function openMemorialModal(npcId) {
+      function openMemorialModal(npcId, isReturnNav = false) {
         const mem = GameEngine.getNpcMemorial ? GameEngine.getNpcMemorial(npcId) : null;
+        if (!isReturnNav) pushModalReturnAnchor();
         if (!mem) {
           showEventModal('故人碑志', '<p class="muted-note">岁月湮没，此位故人已无残卷可考。</p>');
           return;
         }
         const bio = mem.biography || [];
+        currentEventModalKind = `memorial:${npcId}`;
+        eventModalShowingPending = false;
         showEventModal(`故人碑志 · ${mem.name}`, `
           <div class="soft-box" style="margin-bottom:10px;">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
@@ -1995,7 +2135,7 @@
           <div class="bio-list" style="max-height:240px; overflow-y:auto;">
             ${bio.length === 0 ? '<div class="muted-note">生前未留下显赫纪事。</div>' : bio.map(b => `<div class="bio-item"><span class="log-year">[第${b.year}年]</span>${linkifyNarrativeText(b.text)}</div>`).join('')}
           </div>
-        `);
+        `, '知晓', null, true);
       }
 
       function openChildInfoModal(childId) {
@@ -2020,12 +2160,18 @@
         openNpcModal(prevId, true, true);
       }
 
-      function showEventModal(title, htmlBody, btnText = '知晓', fxKind = null) {
+      function showEventModal(title, htmlBody, btnText = '知晓', fxKind = null, keepStack = false) {
+        eventModalShowingPending = false;
+        if (!keepStack) {
+          modalReturnStack = [];
+          currentEventModalKind = null;
+        }
         document.getElementById('event-modal-title').textContent = title;
         document.getElementById('event-modal-body').innerHTML = linkifyNarrativeText(htmlBody);
         document.getElementById('event-modal-footer').innerHTML =
           `<button class="btn btn-primary" onclick="GameUI.closeModal('event-modal')">${btnText}</button>`;
         openModal('event-modal');
+        applyPendingEventWriteLock();
         if (fxKind) triggerModalFx(fxKind, 'event-modal');
       }
 
@@ -2077,7 +2223,15 @@
         inGame = true;
         document.getElementById('title-screen').style.display = 'none';
         document.getElementById('app-container').style.display = 'flex';
+        const s = GameEngine.getState();
         renderAll();
+        if (s && s.player && !s.player.alive) {
+          showGameOverModal();
+          return;
+        }
+        if (hasPendingEvent()) {
+          reopenPendingEvent();
+        }
       }
 
       function onContinueAutoSave() {
@@ -2293,7 +2447,7 @@
         closeModal('create-char-modal');
         GameEngine.initWorld({ ...draftChar, regionConfigs: draftRegions });
         leftTab = 'main';
-        rightTab = 'tile';
+        rightTab = 'facility';
         centerTab = 'map';
         tileNpcPage = 1;
         sectPage = 1;
@@ -2360,7 +2514,7 @@
         s.viewRegionId = regionId;
         s.selectedTileIndex = 0;
         const tile = GameEngine.getTile(regionId, 0);
-        if (!(rightTab === 'sect' && tile && tile.type === 'sect')) rightTab = 'tile';
+        if (!(rightTab === 'sect' && tile && tile.type === 'sect')) rightTab = 'facility';
         tileNpcPage = 1;
         sectPage = 1;
         renderCenterPanel();
@@ -2368,7 +2522,14 @@
 
       function setLogFilter(filter) {
         logFilter = filter;
-        document.querySelectorAll('#log-filters .filter-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.filter === filter));
+        document.querySelectorAll('#log-filters .filter-btn[data-filter]').forEach(btn => btn.classList.toggle('active', btn.dataset.filter === filter));
+        renderLogs();
+      }
+
+      function toggleLogMajorOnly() {
+        logMajorOnly = !logMajorOnly;
+        const btn = document.getElementById('log-major-btn');
+        if (btn) btn.classList.toggle('active', logMajorOnly);
         renderLogs();
       }
 
@@ -2423,6 +2584,21 @@
         const masterObj = p.relations.masterId ? GameEngine.getNpcById(p.relations.masterId) : null;
         const masterActive = Boolean(masterObj && masterObj.realmIndex > p.realmIndex);
         const tribYearsLeft = (p.realmIndex >= 4 && p.nextTribulationYear) ? Math.max(0, p.nextTribulationYear - s.year) : null;
+        const proj = GameEngine.getPlayerYearlyProjection ? GameEngine.getPlayerYearlyProjection() : { stoneIncome: 0, upkeepCost: 0, netStones: 0, expGain: 0, pausedBottleneck: isBottleneck, julingBonusPct: 0 };
+        const rawArch = GameEngine.getPlayerArchivedRelations ? GameEngine.getPlayerArchivedRelations() : { masterIds: [], apprenticeIds: [], spouseIds: [], childIds: [] };
+        const mapArchId = (id) => {
+          const m = GameEngine.getNpcMemorial ? GameEngine.getNpcMemorial(id) : null;
+          return { id, name: m ? m.name : GameEngine.getEntityDisplayName(id), realmText: m ? m.realmText : '', deathYear: m ? m.deathYear : '' };
+        };
+        const archived = {
+          master: (rawArch.masterIds || []).length > 0 ? mapArchId(rawArch.masterIds[rawArch.masterIds.length - 1]) : null,
+          apprentices: (rawArch.apprenticeIds || []).map(mapArchId),
+          spouses: (rawArch.spouseIds || []).map(mapArchId),
+          children: (rawArch.childIds || []).map(mapArchId)
+        };
+        const archivedDeadCount = (rawArch.masterIds || []).length + archived.apprentices.length + archived.spouses.length + archived.children.length;
+        const aliveApps = (p.relations.apprenticeIds || []).map(id => GameEngine.getNpcById(id)).filter(Boolean);
+        const personalVassals = s.sects.filter(x => x.alive && x.suzerainId === 'player');
         const upkeepLabel = upkeepInfo.pausedBottleneck
           ? ' (瓶颈停修免耗)'
           : (upkeepInfo.actual > 0 ? ` (折算耗${upkeepInfo.actual}/年)` : '');
@@ -2433,7 +2609,7 @@
           <div class="sub-tab-bar">
             <button class="sub-tab-btn ${leftTab === 'main' ? 'active' : ''}" onclick="GameUI.switchLeftTab('main')">道途</button>
             <button class="sub-tab-btn ${leftTab === 'status' ? 'active' : ''}" onclick="GameUI.switchLeftTab('status')">状态${(p.activeMissions || []).length + (p.activeBounties || []).length > 0 ? ` (${(p.activeMissions || []).length + (p.activeBounties || []).length})` : ''}</button>
-            <button class="sub-tab-btn ${leftTab === 'clan' ? 'active' : ''}" onclick="GameUI.switchLeftTab('clan')">家族${aliveSpouses.length + (p.children || []).length + (p.childNpcIds || []).length > 0 ? ` (${aliveSpouses.length + (p.children || []).length + (p.childNpcIds || []).length})` : ''}</button>
+            <button class="sub-tab-btn ${leftTab === 'clan' ? 'active' : ''}" onclick="GameUI.switchLeftTab('clan')">家族${aliveSpouses.length + (p.children || []).length + (p.childNpcIds || []).length + archivedDeadCount > 0 ? ` (${aliveSpouses.length + (p.children || []).length + (p.childNpcIds || []).length})` : ''}</button>
           </div>
         `;
 
@@ -2449,9 +2625,9 @@
                 <span>境界：<strong style="color:var(--gold-bright)">${GameUtils.formatRealm(p.realmIndex, p.subStage)}</strong></span>
                 <span style="font-size:11.5px; color:${remLife <= 5 ? 'var(--crimson-text)' : 'var(--text-secondary)'}">寿元 ${p.age}/${p.lifespan}年</span>
               </div>
-              <div style="font-size:11.5px; color:var(--text-secondary); margin-top:4px;">
-                所在：${renderLocationLink(p.regionId, p.tileIndex, `${curRegionCfg.name} · ${curTile.name}`)}
-                ${curRegionCfg.inDecline ? '<span style="color:var(--crimson-text);">（灵气衰微）</span>' : ''}
+              <div style="font-size:11.5px; color:var(--text-secondary); margin-top:4px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px;">
+                <span>所在：${renderLocationLink(p.regionId, p.tileIndex, `${curRegionCfg.name} · ${curTile.name}`)}${curRegionCfg.inDecline ? '<span style="color:var(--crimson-text);">（衰微）</span>' : ''}</span>
+                ${tribYearsLeft !== null ? `<span class="tag ${tribYearsLeft <= 50 ? 'tag-danger' : 'tag-warn'}" style="font-size:10.5px;">${p.realmIndex >= 6 ? '大天劫' : '小天劫'} ${tribYearsLeft}年</span>` : ''}
               </div>
               <div class="progress-wrap">
                 <div class="progress-label">
@@ -2460,6 +2636,16 @@
                 </div>
                 <div class="progress-bar"><div class="progress-fill ${isBottleneck ? 'bottleneck' : ''}" style="width:${pct}%"></div></div>
               </div>
+              <div style="font-size:11px; color:var(--text-secondary); margin-top:5px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px;">
+                <span>年均闭关：<b>${proj.pausedBottleneck ? '瓶颈待破' : `+${GameUtils.formatNumber(proj.expGain)}修为`}</b>${proj.julingBonusPct > 0 ? ` <span style="color:var(--cyan-text);">(聚灵+${proj.julingBonusPct}%)</span>` : ''}</span>
+                <span>净灵石：<b style="color:${proj.netStones >= 0 ? 'var(--jade-text)' : 'var(--crimson-text)'}">${proj.netStones >= 0 ? '+' : ''}${GameUtils.formatNumber(proj.netStones)}/年</b></span>
+              </div>
+              ${(masterObj || aliveApps.length > 0) ? `
+                <div style="font-size:11px; color:var(--text-secondary); margin-top:3px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px;">
+                  <span>师尊：${masterObj ? renderNpcInlineLink(masterObj) : (archived.master ? `<a href="javascript:void(0)" class="entity-link npc-link" onclick="GameUI.openMemorialModal('${archived.master.id}')">${GameUtils.escapeHtml(archived.master.name)}(逝)</a>` : '无')}</span>
+                  <span>亲传：${aliveApps.length}/3${aliveApps.length > 0 ? ` (${aliveApps.slice(0, 2).map(a => renderNpcInlineLink(a)).join('、')}${aliveApps.length > 2 ? '…' : ''})` : ''}</span>
+                </div>
+              ` : ''}
             </div>
 
             <div class="ledger-grid">
@@ -2501,7 +2687,10 @@
                 ${isMaxRealm ? '渡劫飞升' : (isBottleneck ? `闭关冲关破境 (成功率${breakRate}%)` : '闭关冲关破境 (需大圆满)')}
               </button>
               ${(isBottleneck && !gateCheck.ok) ? `<div class="muted-note" style="color:var(--crimson-text); margin-top:2px;">${isMaxRealm ? '飞升死关门槛尚缺：' : '破境硬门槛尚缺：'}${gateCheck.missing.join('、')}</div>` : ''}
-              <button class="btn" onclick="GameUI.onEnterSecretRealm()" ${!p.alive ? 'disabled' : ''}>前往秘境历练</button>
+              <div class="action-row">
+                <button class="btn" onclick="GameUI.onEnterSecretRealm()" ${!p.alive ? 'disabled' : ''}>前往秘境历练</button>
+                <button class="btn" onclick="GameUI.openPlayerBioModal()">生平列传 (${p.biography.length})</button>
+              </div>
               ${(p.pills.xisui || 0) > 0 ? `<button class="btn btn-jade" onclick="GameUI.openXisuiModal()" ${!p.alive ? 'disabled' : ''}>服用洗髓灵液 / 补天丹 (${p.pills.xisui})</button>` : ''}
               ${(p.suixiShards || 0) >= 3 ? `<button class="btn btn-primary" onclick="GameUI.onCombineSuixiShards()" ${!p.alive ? 'disabled' : ''}>合成洗髓灵液 (残片 ${p.suixiShards}/3)</button>` : ''}
             </div>
@@ -2608,12 +2797,42 @@
               </div>
             ` : '<div class="muted-note" style="margin-bottom:8px;">暂无子嗣（结交异性道侣并双修可孕育仙裔）。</div>'}
 
+            <div class="equip-box soft-box-jade">
+              <div style="font-weight:600; color:var(--jade-text); margin-bottom:4px;">师徒传承（在世 ${aliveApps.length + (masterObj ? 1 : 0)} · 已逝 ${(archived.master ? 1 : 0) + archived.apprentices.length}）</div>
+              <div style="font-size:11.5px; line-height:1.55;">
+                <div>师尊：${masterObj ? `${renderNpcInlineLink(masterObj)} (${GameUtils.formatRealm(masterObj.realmIndex, masterObj.subStage)})` : (archived.master ? `<a href="javascript:void(0)" class="entity-link npc-link" onclick="GameUI.openMemorialModal('${archived.master.id}')">${GameUtils.escapeHtml(archived.master.name)}（已故·碑志）</a>` : '暂无')}</div>
+                <div>亲传 (${aliveApps.length}/3)：${aliveApps.length > 0 ? aliveApps.map(a => `${renderNpcInlineLink(a)}(${GameUtils.formatRealm(a.realmIndex, a.subStage)})`).join('、') : '暂无'}</div>
+                ${archived.apprentices.length > 0 ? `<div>已逝门徒：${archived.apprentices.map(a => `<a href="javascript:void(0)" class="entity-link npc-link" onclick="GameUI.openMemorialModal('${a.id}')">${GameUtils.escapeHtml(a.name)}</a>`).join('、')}</div>` : ''}
+              </div>
+            </div>
+
+            ${archivedDeadCount > 0 ? `
+              <div class="equip-box">
+                <div style="font-weight:600; color:var(--text-secondary); margin-bottom:4px;">已逝故人录 (${archivedDeadCount})</div>
+                <div style="font-size:11.5px; line-height:1.6;">
+                  ${[
+                    ...(archived.master ? [{ label: '师尊', item: archived.master }] : []),
+                    ...archived.spouses.map(x => ({ label: '道侣', item: x })),
+                    ...archived.apprentices.map(x => ({ label: '亲传', item: x })),
+                    ...archived.children.map(x => ({ label: '子嗣', item: x }))
+                  ].slice(0, 6).map(row => `<span style="margin-right:6px;">[${row.label}] <a href="javascript:void(0)" class="entity-link npc-link" onclick="GameUI.openMemorialModal('${row.item.id}')">${GameUtils.escapeHtml(row.item.name)}</a></span>`).join('')}
+                </div>
+              </div>
+            ` : ''}
+
+            ${personalVassals.length > 0 ? `
+              <div class="equip-box soft-box-gold">
+                <div style="font-weight:600; color:var(--gold-bright); margin-bottom:4px;">个人附庸势力 (${personalVassals.length} · 年贡 25%)</div>
+                ${personalVassals.map(vs => `<div class="equip-row"><span>${renderSectLink(vs)} (${vs.tierName})</span>${renderLocationLink(vs.regionId, vs.homeTileIndex, '巡视')}</div>`).join('')}
+              </div>
+            ` : ''}
+
             <hr class="section-divider" />
 
             <div class="action-stack">
               ${aliveSpouses.length > 0 ? `<button class="btn btn-jade" onclick="GameUI.onDoubleCultivate(false, '${aliveSpouses[0].id}')" ${!p.alive || p.lastDoubleCultYear === s.year ? 'disabled' : ''}>与道侣双修求嗣 ${p.lastDoubleCultYear === s.year ? '(今年已双修)' : ''}</button>` : ''}
               <div class="action-row">
-                <button class="btn" onclick="GameUI.openClanFamilyModal()">家族与道侣</button>
+                <button class="btn" onclick="GameUI.openClanFamilyModal()">家族与故人</button>
                 <button class="btn" onclick="GameUI.openPlayerBioModal()">生平列传 (${p.biography.length})</button>
               </div>
               ${!sect ? `
@@ -2644,6 +2863,7 @@
           <div class="${animateTab ? 'anim-fade-in' : ''}">${tabContentHtml}</div>
         `;
         if (!animateTab) leftBodyEl.scrollTop = prevScroll;
+        applyPendingEventWriteLock();
       }
 
       function renderCenterPanel() {
@@ -2756,7 +2976,7 @@
         const s = GameEngine.getState();
         s.selectedTileIndex = idx;
         const tile = GameEngine.getTile(s.viewRegionId, idx);
-        if (!(rightTab === 'sect' && tile && tile.type === 'sect')) rightTab = 'tile';
+        if (!(rightTab === 'sect' && tile && tile.type === 'sect')) rightTab = 'facility';
         tileNpcPage = 1;
         sectPage = 1;
         tileFactionFilter = 'all';
@@ -2884,11 +3104,10 @@
               const expChk = GameEngine.canPlayerExpeditionClaim(rId, idx);
               territoryActionHtml = `<button class="btn btn-primary btn-sm" onclick="GameUI.onExpeditionClaim('${rId}', ${idx})" ${!expChk.ok || !p.alive ? 'disabled' : ''} title="${expChk.ok ? `远征插旗占领此灵脉` : expChk.reason}">远征插旗 (${baseClaim * 2}底蕴)</button>`;
             } else if (tile.owner && tile.owner !== pSect.id && (p.role === '掌门' || p.role === '长老' || p.role === '太上长老')) {
-              const isCrossRegion = !isSameReg;
-              const hasBridgehead = !isCrossRegion || GameEngine.getSectOwnedTiles(pSect.id).some(o => o.regionId === rId);
-              const crossArrCost = (isCrossRegion && !hasBridgehead) ? GameEngine.getCrossRegionCost(rId, 'array') : 0;
-              const baseWar = 250 * (pSect.tier === 3 ? 20 : (pSect.tier === 2 ? 5 : 1));
-              const warCost = isCrossRegion ? (baseWar * 2 + crossArrCost) : baseWar;
+              const costBD = GameEngine.getExpeditionCostBreakdown(pSect.id, rId, 'attack');
+              const isCrossRegion = costBD.isCrossRegion;
+              const crossArrCost = costBD.crossTpCost;
+              const warCost = costBD.warCost;
               const lackTreasury = pSect.treasury < warCost;
               const alreadyAttacking = activeSectExps.some(e => e.regionId === rId && e.targetTile === idx && e.mission === 'attack');
               const warDisabled = !p.alive || lackTreasury || atMaxExps || alreadyAttacking;
@@ -2933,25 +3152,26 @@
           ...turnInReadyMissions.map(m => `<button class="btn btn-primary btn-sm" onclick="GameUI.onTurnInSectMission('${m.id}')" ${!isHere || !p.alive ? 'disabled' : ''}>${isHere ? `交割：${GameUtils.escapeHtml(m.title)}` : '回山门交割领赏'}</button>`)
         ].join(' ');
 
+        if (rightTab === 'tile') rightTab = 'npcs';
         const targetSect = tile.type === 'sect'
           ? GameEngine.getSect(tile.sectId)
           : (p.sectId ? GameEngine.getSect(p.sectId) : null);
         const canOpenSectTab = Boolean(targetSect && targetSect.alive);
-        if (rightTab === 'sect' && !canOpenSectTab) rightTab = 'tile';
+        if (rightTab === 'sect' && !canOpenSectTab) rightTab = 'facility';
+        const localNpcs = [...GameEngine.getNpcsAtLocation(rId, idx)];
 
         const rightTabsHtml = `
           <div class="sub-tab-bar">
-            <button class="sub-tab-btn ${rightTab === 'tile' ? 'active' : ''}" onclick="GameUI.switchRightTab('tile')">地块与在场</button>
-            <button class="sub-tab-btn ${rightTab === 'facility' ? 'active' : ''}" onclick="GameUI.switchRightTab('facility')">地块设施</button>
+            <button class="sub-tab-btn ${rightTab === 'facility' ? 'active' : ''}" onclick="GameUI.switchRightTab('facility')">地界设施/交互</button>
+            <button class="sub-tab-btn ${rightTab === 'npcs' ? 'active' : ''}" onclick="GameUI.switchRightTab('npcs')">在场修士 (${localNpcs.length}人)</button>
             <button class="sub-tab-btn ${rightTab === 'sect' ? 'active' : ''}" onclick="GameUI.switchRightTab('sect')" ${!canOpenSectTab ? 'disabled title="当前地块非宗门山门，且你尚未入宗"' : ''}>宗门内政</button>
           </div>
         `;
 
         const wrapFade = (inner) => `<div class="${animateTab ? 'anim-fade-in' : ''}">${inner}</div>`;
-        const restoreScroll = () => { if (!animateTab && rightBodyEl) rightBodyEl.scrollTop = prevScroll; };
+        const restoreScroll = () => { if (!animateTab && rightBodyEl) rightBodyEl.scrollTop = prevScroll; applyPendingEventWriteLock(); };
 
-        if (rightTab === 'tile') {
-          const localNpcs = [...GameEngine.getNpcsAtLocation(rId, idx)];
+        if (rightTab === 'npcs') {
           const ownerSect = tile.owner ? GameEngine.getSect(tile.owner) : null;
           const ownerColor = ownerSect ? getReadableColor(ownerSect.color) : '';
           const viewRCfg = GameEngine.getRegionConfig(rId);
@@ -3143,8 +3363,11 @@
           const sameRegionSects = s.sects.filter(x => x.alive && x.id !== sect.id && x.regionId === sect.regionId);
           const dipSummary = sameRegionSects.map(x => `${renderSectLink(x)}:${GameEngine.getSectRelation(sect.id, x.id)}`).join(' · ');
           const sectTasks = p.sectId === sect.id ? GameEngine.refreshSectTasks(false) : [];
-          const suzerainSect = sect.suzerainId ? GameEngine.getSect(sect.suzerainId) : null;
+          const isPersonalSuzerain = sect.suzerainId === 'player';
+          const suzerainSect = (sect.suzerainId && !isPersonalSuzerain) ? GameEngine.getSect(sect.suzerainId) : null;
           const vassalSects = s.sects.filter(x => x.alive && x.suzerainId === sect.id);
+          const sectHomeTile = GameEngine.getTile(sect.regionId, sect.homeTileIndex);
+          const sectArrMult = GameEngine.getTileArrayMultiplier ? GameEngine.getTileArrayMultiplier(sectHomeTile, sect) : (1.15 + (sect.arrayLevel || 1) * 0.06);
           let foreignDiplomaticHtml = '';
           if (p.sectId && p.sectId !== sect.id) {
             const pSect = GameEngine.getSect(p.sectId);
@@ -3181,7 +3404,7 @@
           panel.innerHTML = rightTabsHtml + wrapFade(`
             <div class="detail-header">
               <div>
-                <div class="detail-title" style="color:${sectColor}">${sect.name} <span class="tag tag-gold" style="margin-left:4px;">${sect.tierName} · ${sect.styleLabel}</span>${suzerainSect && suzerainSect.alive ? `<span class="tag tag-warn" style="margin-left:4px;">臣属于【${renderSectLink(suzerainSect)}】</span>` : ''}${vassalSects.length > 0 ? `<span class="tag tag-gold" style="margin-left:4px;">统御${vassalSects.length}藩属</span>` : ''}${sect.arrayShattered ? '<span class="tag tag-danger" style="margin-left:4px;">护山大阵已碎</span>' : ''}${sect.fiscalDeficit ? '<span class="tag tag-danger" style="margin-left:4px;">财政赤字(分红减半·停修增益)</span>' : ''}${annEnemy && annEnemy.alive ? `<span class="tag tag-danger" style="margin-left:4px;">与【${renderSectLink(annEnemy)}】灭门大战中</span>` : ''}</div>
+                <div class="detail-title" style="color:${sectColor}">${sect.name} <span class="tag tag-gold" style="margin-left:4px;">${sect.tierName} · ${sect.styleLabel}</span>${isPersonalSuzerain ? `<span class="tag tag-gold" style="margin-left:4px;">私人附庸（宗主：${renderPlayerLink(p.name)}）</span>` : (suzerainSect && suzerainSect.alive ? `<span class="tag tag-warn" style="margin-left:4px;">臣属于【${renderSectLink(suzerainSect)}】</span>` : '')}${vassalSects.length > 0 ? `<span class="tag tag-gold" style="margin-left:4px;">统御${vassalSects.length}藩属</span>` : ''}${sect.arrayShattered ? '<span class="tag tag-danger" style="margin-left:4px;">护山大阵已碎</span>' : ''}${sect.fiscalDeficit ? '<span class="tag tag-danger" style="margin-left:4px;">财政赤字(分红减半·停修增益)</span>' : ''}${annEnemy && annEnemy.alive ? `<span class="tag tag-danger" style="margin-left:4px;">与【${renderSectLink(annEnemy)}】灭门大战中</span>` : ''}</div>
                 <div class="detail-desc">${sect.desc}</div>
               </div>
               <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px; max-width:54%;">
@@ -3288,7 +3511,7 @@
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
                       <div>
                         <strong style="color:var(--cyan-text); font-size:12px;">护山大阵 Lv.${sect.arrayLevel || 1}/10 · 宗门升阶与权柄</strong>
-                        <div class="muted-note" style="margin-top:2px;">护阵战力 ×${(1.20 + ((sect.arrayLevel || 1) - 1) * 0.04).toFixed(2)} · 全宗修速 +${((sect.arrayLevel || 1) - 1) * 2}% ｜ ${promoText}</div>
+                        <div class="muted-note" style="margin-top:2px;">护阵战力 ×${sectArrMult.toFixed(2)}${sect.arrayShattered ? ' (已破碎)' : ''} · 全宗修速 +${((sect.arrayLevel || 1) - 1) * 2}% ｜ ${promoText}</div>
                       </div>
                       ${isLeader ? `<div style="display:flex; gap:5px; flex-wrap:wrap;">
                         ${sect.arrayShattered ? `<button class="btn btn-sm btn-danger" onclick="GameUI.onUpgradeSectArray('${sect.id}', true)" ${!p.alive ? 'disabled' : ''}>修复大阵 (${GameUtils.formatNumber(arrRepairCost)}底蕴)</button>` : ''}
@@ -3681,14 +3904,23 @@
         const tileArrInfo = (!tile.fixedNeutral && tile.owner && p.sectId === tile.owner && p.role === '掌门')
           ? GameEngine.getTileArrayUpgradeInfo(rId, idx)
           : null;
+        const tileArrTypeMeta = tileArrInfo && GameEngine.getTileArrayTypeMeta ? GameEngine.getTileArrayTypeMeta(tile.arrayType || 'xuanwu') : { name: '玄武厚土阵', desc: '本土决斗破压制' };
         const tileArrBoxHtml = (tileArrInfo && tile.type !== 'sect') ? `
           <div class="soft-box soft-box-cyan" style="margin-top:8px;">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
               <div>
-                <strong style="color:var(--cyan-text); font-size:12px;">领地守御法阵 Lv.${tileArrInfo.level}/${tileArrInfo.maxLevel}</strong>
-                <span class="muted-note">（当前防守倍率 ×${GameEngine.getTileArrayMultiplier(tile, GameEngine.getSect(p.sectId)).toFixed(2)}）</span>
+                <strong style="color:var(--cyan-text); font-size:12px;">${tileArrInfo.level > 0 ? `${GameUtils.escapeHtml(tileArrTypeMeta.name)} Lv.${tileArrInfo.level}/${tileArrInfo.maxLevel}` : '领地守御法阵（未修筑）'}</strong>
+                <div class="muted-note" style="margin-top:2px;">${tileArrInfo.level > 0 ? `防守倍率 ×${GameEngine.getTileArrayMultiplier(tile, GameEngine.getSect(p.sectId)).toFixed(2)} · ${GameUtils.escapeHtml(tileArrTypeMeta.desc)}` : '择一法阵修筑于此领地（建造后升级沿用阵型）'}</div>
               </div>
-              ${tileArrInfo.canUpgrade ? `<button class="btn btn-sm btn-primary" onclick="GameUI.onUpgradeTileArray('${rId}', ${idx})" ${!p.alive ? 'disabled' : ''}>布阵/升级 Lv.${tileArrInfo.nextLevel} (${GameUtils.formatNumber(tileArrInfo.cost)}底蕴)</button>` : '<span class="tag tag-gold">守御法阵已满级</span>'}
+              <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+                ${tileArrInfo.canUpgrade ? (
+                  tileArrInfo.level === 0 && GameEngine.TILE_ARRAY_TYPES
+                    ? Object.values(GameEngine.TILE_ARRAY_TYPES).map(tm => `
+                        <button class="btn btn-sm ${tm.id === 'xuanwu' ? 'btn-primary' : (tm.id === 'sixiang' ? 'btn-danger' : 'btn-jade')}" onclick="GameUI.onUpgradeTileArray('${rId}', ${idx}, '${tm.id}')" ${!p.alive ? 'disabled' : ''} title="${GameUtils.escapeHtml(tm.desc)}">${tm.name} (${GameUtils.formatNumber(tileArrInfo.cost)}底蕴)</button>
+                      `).join('')
+                    : `<button class="btn btn-sm btn-primary" onclick="GameUI.onUpgradeTileArray('${rId}', ${idx})" ${!p.alive ? 'disabled' : ''}>升级 Lv.${tileArrInfo.nextLevel} (${GameUtils.formatNumber(tileArrInfo.cost)}底蕴)</button>`
+                ) : '<span class="tag tag-gold">守御法阵已满级</span>'}
+              </div>
             </div>
           </div>
         ` : '';
@@ -3715,16 +3947,28 @@
         panel.innerHTML = rightTabsHtml + wrapFade(`
           <div class="detail-header">
             <div><div class="detail-title">${tile.name}</div><div class="detail-desc">${tile.desc}</div></div>
-            <div>${moveBtnHtml}</div>
+            <div style="display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end;">${moveBtnHtml} ${territoryActionHtml} ${taskActionHtml}</div>
           </div>
+          ${legionsBannerHtml}
           ${tileArrBoxHtml}
-          <div class="muted-note" style="padding:14px; text-align:center;">
-            此地为【${tile.type === 'sect' ? '宗门山门' : '荒野地界'}】，无坊市、传送阵等公共交互设施。<br>
-            <div style="margin-top:8px; display:flex; gap:6px; justify-content:center;">
-              <button class="btn btn-sm btn-primary" onclick="GameUI.switchRightTab('tile')">查看在场修士</button>
-              ${canOpenSectTab ? `<button class="btn btn-sm btn-primary" onclick="GameUI.switchRightTab('sect')">查看宗门内政</button>` : ''}
+          ${(tile.type === 'wild' && p.sectId === tile.owner && p.role === '掌门') || tile.type === 'wild' ? `
+            <div class="soft-box soft-box-jade" style="margin-top:8px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+              <span class="muted-note">在此荒野游历探索，或点击下方按钮查看当前停留于此地的修士。</span>
+              <div style="display:flex; gap:6px;">
+                <button class="btn btn-primary btn-sm" onclick="GameUI.onExploreWilderness('${rId}', ${idx})" ${!p.alive || !isHere || p.exploredThisYear ? 'disabled' : ''}>${!isHere ? '需先前往此地' : (p.exploredThisYear ? '今年已探索' : '荒野游历探索')}</button>
+                <button class="btn btn-sm" onclick="GameUI.switchRightTab('npcs')">在场修士 (${localNpcs.length}人)</button>
+                ${canOpenSectTab ? `<button class="btn btn-sm" onclick="GameUI.switchRightTab('sect')">宗门内政</button>` : ''}
+              </div>
             </div>
-          </div>
+          ` : `
+            <div class="muted-note" style="padding:14px; text-align:center;">
+              此地为【${tile.type === 'sect' ? '宗门山门' : '地界场所'}】，无坊市、传送阵等公共交互设施。<br>
+              <div style="margin-top:8px; display:flex; gap:6px; justify-content:center;">
+                <button class="btn btn-sm btn-primary" onclick="GameUI.switchRightTab('npcs')">在场修士 (${localNpcs.length}人)</button>
+                ${canOpenSectTab ? `<button class="btn btn-sm btn-primary" onclick="GameUI.switchRightTab('sect')">查看宗门内政</button>` : ''}
+              </div>
+            </div>
+          `}
         `);
         restoreScroll();
       }
@@ -3795,14 +4039,15 @@
         const newDelta = Math.max(0, s.logs.length - lastSeenLogCount);
         const sealMap = { break: '破境', sect: '宗门', player: '道途', danger: '险兆' };
 
-        document.getElementById('log-count-badge').textContent = `${s.logs.length} / ${GameConfig.MAX_LOGS}`;
         const filtered = s.logs.filter(l => {
+          if (logMajorOnly && l.minor) return false;
           if (logFilter === 'all') return true;
           if (logFilter === 'break') return l.category === 'break' || l.category === 'danger';
           if (logFilter === 'sect') return l.category === 'sect';
           if (logFilter === 'player') return l.category === 'player' || l.category === 'danger';
           return true;
         });
+        document.getElementById('log-count-badge').textContent = logMajorOnly ? `要闻 ${filtered.length} / 总 ${s.logs.length}` : `${s.logs.length} / ${GameConfig.MAX_LOGS}`;
         logListEl.innerHTML = filtered.map((l, idx) => {
           let cls = 'log-item ';
           if (l.category === 'break') cls += 'cat-break';
@@ -3865,10 +4110,13 @@
 
         const mpb = document.getElementById('mobile-player-bar');
         if (mpb) {
+          const pendingBtnHtml = hasPendingEvent()
+            ? `<button class="btn btn-sm btn-danger pending-event-badge" style="padding:1px 6px; font-size:10.5px; margin-left:6px;" onclick="GameUI.reopenPendingEvent()">⚠️待决事件</button>`
+            : '';
           mpb.innerHTML = `
             <div class="mpb-row">
               <span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-                <strong class="serif">${GameUtils.escapeHtml(p.name)}</strong> · ${GameUtils.formatRealm(p.realmIndex, p.subStage)}
+                <strong class="serif">${GameUtils.escapeHtml(p.name)}</strong> · ${GameUtils.formatRealm(p.realmIndex, p.subStage)}${pendingBtnHtml}
               </span>
               <span class="tabular-nums" style="flex-shrink:0;">战 <strong>${GameUtils.formatNumber(power)}</strong> · 灵石 <strong>${GameUtils.formatNumber(p.spiritStones)}</strong></span>
             </div>
@@ -3892,7 +4140,9 @@
             if (sameRegion) {
               btns.push(`<button class="btn btn-primary" onclick="GameUI.onMoveToTile('${s.viewRegionId}', ${s.selectedTileIndex})" ${!p.alive ? 'disabled' : ''}>前往此处 (${cost}年)</button>`);
             } else if (curPlayerTile && curPlayerTile.type === 'teleport') {
-              btns.push(`<button class="btn btn-primary" onclick="GameUI.onTeleport('${s.viewRegionId}')" ${!p.alive ? 'disabled' : ''}>传送至该洲</button>`);
+              const tpMode = p.realmIndex <= 1 ? 'boat' : 'array';
+              const tpCost = GameEngine.getCrossRegionCost(s.viewRegionId, tpMode);
+              btns.push(`<button class="btn btn-primary" onclick="GameUI.onTeleport('${s.viewRegionId}', false, '${tpMode}')" ${!p.alive ? 'disabled' : ''}>${tpMode === 'boat' ? '乘商船' : '传送'}至此洲 (${GameUtils.formatNumber(tpCost)})</button>`);
             } else {
               btns.push(`<button class="btn btn-jade" onclick="GameUI.focusPlayerTile()">回到所在之地</button>`);
             }
@@ -3901,7 +4151,7 @@
             } else if (selTile.type !== 'wild') {
               btns.push(`<button class="btn" onclick="GameUI.openMobileAction('facility')">地界设施</button>`);
             }
-            btns.push(`<button class="btn" onclick="GameUI.openMobileAction('tile')">在场修士 (${localCnt})</button>`);
+            btns.push(`<button class="btn" onclick="GameUI.openMobileAction('npcs')">在场修士 (${localCnt})</button>`);
             if (sameRegion && !isBottleneck) {
               btns.push(`<button class="btn" onclick="GameUI.openBagModal()">储物袋 (${p.bag.length})</button>`);
             }
@@ -3925,7 +4175,7 @@
             } else {
               btns.push(`<button class="btn btn-jade" onclick="GameUI.onPassOneYear()" ${!p.alive ? 'disabled' : ''}>过 1 年修炼</button>`);
             }
-            btns.push(`<button class="btn" onclick="GameUI.openMobileAction('tile')">在场修士 (${localCnt})</button>`);
+            btns.push(`<button class="btn" onclick="GameUI.openMobileAction('npcs')">在场修士 (${localCnt})</button>`);
             if (ownerSect && selTile.type !== 'sect') {
               btns.push(`<button class="btn" onclick="GameUI.openMobileAction('sect')">领主·${GameUtils.escapeHtml(ownerSect.name.slice(0, 4))}</button>`);
             } else if (selTile.type === 'vein') {
@@ -3944,7 +4194,7 @@
                 <div class="mts-title">${GameUtils.escapeHtml(selTile.name)}</div>
                 <div class="mts-sub">${typeSub} · 在场 ${localCnt} 人</div>
               </div>
-              <button class="btn btn-sm" onclick="GameUI.openMobileAction('${selTile.type === 'sect' ? 'sect' : 'tile'}')">全部详录</button>
+              <button class="btn btn-sm" onclick="GameUI.openMobileAction('${selTile.type === 'sect' ? 'sect' : 'facility'}')">全部详录</button>
             </div>
             <div class="mts-actions">${btns.slice(0, 4).join('')}</div>
           `;
@@ -3978,6 +4228,7 @@
         renderCenterPanel();
         renderLogs();
         renderMobileBars();
+        applyPendingEventWriteLock();
       }
 
       // ================= NPC 详情与人物列传 & 社交 =================
@@ -4109,7 +4360,7 @@
               const tYears = inSameReg ? GameEngine.getTravelYears(p.tileIndex, npc.tileIndex, p.realmIndex) : 0;
               const quickNavBtn = inSameReg
                 ? `<button class="btn btn-sm btn-jade" style="margin-left:6px;" onclick="GameUI.closeModal('npc-modal'); GameUI.onMoveToTile('${npc.regionId}', ${npc.tileIndex})" ${!p.alive ? 'disabled' : ''}>立刻赶赴此处 (${tYears}年)</button>`
-                : `${pCurTile && pCurTile.type === 'teleport' ? `<button class="btn btn-sm btn-jade" style="margin-left:6px;" onclick="GameUI.closeModal('npc-modal'); GameUI.onTeleport('${npc.regionId}')" ${!p.alive ? 'disabled' : ''}>跨洲至此 (${GameUtils.formatNumber(GameEngine.getCrossRegionCost(npc.regionId, p.realmIndex <= 1 ? 'boat' : 'array'))}灵石)</button>` : ''}<button class="btn btn-sm btn-primary" style="margin-left:6px;" onclick="GameUI.jumpToTile('${npc.regionId}', ${npc.tileIndex}, '${npc.id}')">在地图定位</button>`;
+                : `${pCurTile && pCurTile.type === 'teleport' ? `<button class="btn btn-sm btn-jade" style="margin-left:6px;" onclick="GameUI.closeModal('npc-modal'); GameUI.onTeleport('${npc.regionId}', false, '${p.realmIndex <= 1 ? 'boat' : 'array'}')" ${!p.alive ? 'disabled' : ''}>${p.realmIndex <= 1 ? '乘船' : '传送'}至此 (${GameUtils.formatNumber(GameEngine.getCrossRegionCost(npc.regionId, p.realmIndex <= 1 ? 'boat' : 'array'))}灵石)</button>` : ''}<button class="btn btn-sm btn-primary" style="margin-left:6px;" onclick="GameUI.jumpToTile('${npc.regionId}', ${npc.tileIndex}, '${npc.id}')">在地图定位</button>`;
               return `<div class="muted-note" style="color:var(--amber-text); margin-top:6px; display:flex; align-items:center; flex-wrap:wrap; gap:4px;"><span>需先前往目标所在地块（${renderLocationLink(npc.regionId, npc.tileIndex, `${rName}·${tName}`, npc.id)}），方可互动。</span>${quickNavBtn}</div>`;
             })() : ''}
           `;
@@ -4144,7 +4395,7 @@
           <button class="btn btn-jade btn-sm" onclick="GameUI.onGiftNpc('${npc.id}')" ${!p.alive || !sameLoc || npc.lastGiftYear === s.year ? 'disabled' : ''}>赠礼 (${giftCost}灵石)</button>
           <button class="btn btn-sm" onclick="GameUI.onTalkNpc('${npc.id}')" ${!p.alive || !sameLoc || npc.lastTalkYear === s.year ? 'disabled' : ''}>交谈论道</button>
           <button class="btn btn-sm" onclick="GameUI.onSparNpc('${npc.id}')" ${!p.alive || !sameLoc || npc.lastSparYear === s.year ? 'disabled' : ''}>切磋请教</button>
-          ${canSeekDao ? `<button class="btn btn-primary btn-sm" onclick="GameUI.onSeekDao('${npc.id}')" ${!p.alive || npc.lastTalkYear === s.year ? 'disabled' : ''} title="高阶大能跨 ≥2 阶，可试叩关求道讨教大道法门">叩关求道</button>` : ''}
+          ${canSeekDao ? `<button class="btn btn-primary btn-sm" onclick="GameUI.onSeekDao('${npc.id}')" ${!p.alive || npc.lastSeekDaoYear === s.year ? 'disabled' : ''} title="高阶大能跨 ≥2 阶，可试叩关求道讨教大道法门">叩关求道</button>` : ''}
           ${canTeach ? `<button class="btn btn-primary btn-sm" onclick="GameUI.onTeachDisciple('${npc.id}')" ${!p.alive || (p.teachCountThisYear || 0) >= 2 || npc.lastTeachYear === s.year ? 'disabled' : ''}>传道授业 (${p.teachCountThisYear || 0}/2)</button>` : ''}
           ${canRecruitRogue ? `<button class="btn btn-jade btn-sm" onclick="GameUI.onRecruitRogue('${npc.id}')" ${!p.alive ? 'disabled' : ''}>礼聘入宗</button>` : ''}
           ${isPlayerSpouse ? `<button class="btn btn-jade btn-sm" onclick="GameUI.onDoubleCultivate(true, '${npc.id}')" ${!p.alive || !sameLoc || p.lastDoubleCultYear === s.year ? 'disabled' : ''}>双修求嗣</button>` : ''}
@@ -4160,13 +4411,17 @@
           <button class="btn btn-danger btn-sm" onclick="GameUI.onEngageNpc('${npc.id}', true)" ${!p.alive || !sameLoc ? 'disabled' : ''}>击杀</button>
         `;
         openModal('npc-modal');
+        applyPendingEventWriteLock();
       }
 
-      function openPlayerBioModal() {
+      function openPlayerBioModal(isReturnNav = false) {
+        if (!isReturnNav) pushModalReturnAnchor();
         const s = GameEngine.getState();
         const p = s.player;
         const sect = p.sectId ? GameEngine.getSect(p.sectId) : null;
         const bio = p.biography || [];
+        currentEventModalKind = 'player_bio';
+        eventModalShowingPending = false;
         showEventModal(
           `${GameUtils.escapeHtml(p.name)} · 生平列传`,
           `<div class="soft-box soft-box-gold" style="margin-bottom:10px;">
@@ -4180,8 +4435,46 @@
             ${bio.length === 0 ? '<div class="muted-note">暂无重大生平节点。</div>' : bio.map(b => `
               <div class="bio-item"><span class="log-year">[第${b.year}年]</span>${linkifyNarrativeText(b.text)}</div>
             `).join('')}
-          </div>`
+          </div>`,
+          '知晓', null, true
         );
+      }
+
+      function renderBattleAttributionHtml(attr) {
+        if (!attr) return '';
+        const fmt = (n) => GameUtils.formatNumber(Math.round(n || 0));
+        const renderSideBox = (bd, isAtk) => {
+          if (!bd) return '';
+          const roleName = isAtk ? (bd.isPlayer ? '我方/攻方' : '攻方') : (bd.isPlayer ? '我方/守方' : '守方');
+          const comps = isAtk ? (attr.atkCompanions || []) : (attr.defCompanions || []);
+          const roll = isAtk ? attr.atkRoll : attr.defRoll;
+          const trump = isAtk ? attr.atkTrump : attr.defTrump;
+          const critMult = isAtk ? attr.atkCritMult : attr.defCritMult;
+          const finalPow = isAtk ? attr.atkFinal : attr.defFinal;
+          return `
+            <div class="soft-box" style="padding:7px 9px; font-size:11.5px; line-height:1.55;">
+              <div style="font-weight:700; color:var(--gold-bright); margin-bottom:2px;">${GameUtils.escapeHtml(bd.name || roleName)} · 终盘 ${fmt(finalPow)}</div>
+              <div>基础体境×神通：<b>${fmt(bd.baseCombat)}</b>（根脉×${(bd.rootBonus || 1).toFixed(2)} · 功法×${(bd.gfMult || 1).toFixed(2)} · 法宝×${(bd.fbMult || 1).toFixed(2)}${bd.injured ? ' · <span style="color:var(--crimson-text)">重伤×0.5</span>' : ''}）</div>
+              ${comps.length > 0 ? `<div>随行同道助阵：<b>+${comps.map(c => `${GameUtils.escapeHtml(c.name)}(${fmt(c.contrib)})`).join('、')}</b></div>` : ''}
+              ${!isAtk && attr.homeDefenseDetail ? `<div style="color:var(--cyan-text);">本土守军(${attr.homeDefenseDetail.defenderCount}人) +${fmt(attr.homeDefenseDetail.jointPower)} · ${GameUtils.escapeHtml(attr.homeDefenseDetail.arrayName)} ×${(attr.homeDefenseDetail.arrayMult || 1).toFixed(2)}</div>` : ''}
+              ${!isAtk && attr.jointDefenseOverride ? `<div style="color:var(--cyan-text);">大阵守军(${attr.jointDefenseOverride.count}人) +${fmt(attr.jointDefenseOverride.jointPower)} · 阵法 ×${(attr.jointDefenseOverride.arrayMult || 1).toFixed(2)}</div>` : ''}
+              ${attr.rescueAlly && bd.isPlayer ? `<div style="color:var(--jade-text);">负伤故人「${GameUtils.escapeHtml(attr.rescueAlly.name)}」(${attr.rescueAlly.ratioPct}%) 助战 +${fmt(attr.rescueAlly.contrib)}</div>` : ''}
+              <div>临场发挥：×<b>${roll || '1.00'}</b>${trump ? ` · <b style="color:var(--crimson-text);">底牌爆发 ×${critMult || 1.8}</b>` : ''}</div>
+            </div>
+          `;
+        };
+        const supHtml = attr.suppressionNote ? `<div class="tag tag-warn" style="display:block; margin-top:5px;">${attr.suppressionNote}</div>` : '';
+        const preHtml = attr.preBattleEstimate ? `<div class="muted-note" style="margin-top:4px;">战前情报判定：<b>${GameUtils.escapeHtml(attr.preBattleEstimate.verdictText || '')}</b>（敌真实战力 ${fmt(attr.preBattleEstimate.realPower)}）</div>` : '';
+        return `
+          <div style="margin-top:8px;">
+            <div style="font-size:12px; font-weight:700; color:var(--text-secondary);">斗法战力归因明细</div>
+            <div class="attribution-grid">
+              ${renderSideBox(attr.atkBD, true)}
+              ${renderSideBox(attr.defBD, false)}
+            </div>
+            ${supHtml}${preHtml}
+          </div>
+        `;
       }
 
       // ================= 死亡结算 & 兵解传功轮回 =================
@@ -4213,6 +4506,7 @@
                   <div>• <b>双方战力：</b>我方 基础 ${GameUtils.formatNumber(dr.playerBasePower || 0)} → 终盘 ${GameUtils.formatNumber(dr.playerFinalPower || 0)}${dr.playerTrump ? ' <span class="tag tag-gold">触发底牌</span>' : ''}${dr.hadBacklash ? ' <span class="tag tag-danger">越阶反噬</span>' : ''} ｜ 敌方 基础 ${GameUtils.formatNumber(dr.enemyBasePower || 0)} → 终盘 ${GameUtils.formatNumber(dr.enemyFinalPower || 0)}${dr.enemyTrump ? ' <span class="tag tag-danger">敌触发底牌</span>' : ''}</div>
                   <div>• <b>死因详情：</b>${linkifyNarrativeText(GameUtils.escapeHtml(dr.reason))}</div>
                 </div>
+                ${dr.battleAttribution ? renderBattleAttributionHtml(dr.battleAttribution) : ''}
               </div>
             ` : ''}
             ${heirs.length > 0 && !p.ascended ? `
@@ -4265,7 +4559,12 @@
 
       // ================= 奇遇（无剧透）、秘境、储物袋与战报 =================
       function showAdventureModal(adv, elapsedYears = null) {
-        pendingAdventure = adv;
+        if (!adv) return;
+        GameEngine.setPendingEvent('adventure', { adv, elapsedYears });
+        renderPendingEventBanner();
+        eventModalShowingPending = true;
+        currentEventModalKind = null;
+        modalReturnStack = [];
         const prefix = elapsedYears !== null
           ? `<div class="tag tag-warn" style="margin-bottom:8px;">途中/闭关第 ${elapsedYears} 年奇遇触发</div>`
           : '';
@@ -4286,9 +4585,11 @@
       }
 
       function onChooseAdventure(choiceIdx) {
-        if (!pendingAdventure) return;
-        const adv = pendingAdventure;
-        pendingAdventure = null;
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'adventure') return;
+        const adv = pe.payload.adv;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         const out = GameEngine.resolveAdventureChoice(adv, choiceIdx);
         renderAll();
         showEventModal(out.title, `<p>${out.msg}</p>`);
@@ -4342,6 +4643,7 @@
           <button class="btn" onclick="GameUI.closeModal('bag-modal')">关闭</button>
         `;
         openModal('bag-modal');
+        applyPendingEventWriteLock();
       }
 
       function openFoundSectModal() {
@@ -4368,6 +4670,7 @@
       }
 
       function onEnterSecretRealm() {
+        if (gatePendingEvent()) return;
         const p = GameEngine.getState().player;
         if (!p.alive) return;
         if (p.injuredYears > 0) { showEventModal('重伤未愈', `<p>尚在重伤之中（余 ${p.injuredYears} 年），请先疗伤！</p>`); return; }
@@ -4376,30 +4679,37 @@
           showEventModal('需先抵达秘境地块', `<p>探索分层秘境需先移动至本洲秘境：<b>${GameEngine.getRegionConfig(p.regionId).secret.name}</b>。</p>`);
           return;
         }
-        document.getElementById('event-modal-title').textContent = `${tile.name} · 选择探索深度`;
+        const trainCaps = [1.10, 1.20, 1.32, 1.50];
+        document.getElementById('event-modal-title').textContent = `${tile.name} · 选择历练层级与模式`;
         document.getElementById('event-modal-body').innerHTML = `
-          <p class="muted-note">${tile.desc}</p>
+          <p class="muted-note">${tile.desc}（外围淬体锻炼零冲突、零伤亡且不掉异宝，但各层体质倍率设上限，触顶后仅获微量修为）</p>
           <div class="choice-stack">
             ${GameConfig.SECRET_LAYERS.map((l, idx) => {
               let warn = '';
               if (idx === 2 && p.realmIndex < 3) warn = ' ⚠️低于元婴极易重伤/陨落！';
               if (idx === 3 && p.realmIndex < 4) warn = ' 💀化神以下强闯几乎必死！';
+              const capVal = trainCaps[idx] || 1.50;
               return `
-                <button class="choice-btn" onclick="GameUI.onConfirmSecretLayer(${idx})">
-                  <strong>${l.name}（${l.recText}）${warn}</strong>
-                  <span class="muted-note">灵石 ${l.stones[0]}~${l.stones[1]} · 体质淬炼 +${l.physiqueGain}</span>
-                </button>
+                <div class="soft-box" style="padding:8px 10px;">
+                  <div style="font-weight:700; margin-bottom:4px;">${l.name}（${l.recText}）${warn}</div>
+                  <div class="muted-note" style="margin-bottom:6px;">灵石 ${l.stones[0]}~${l.stones[1]} · 体质淬炼 +${l.physiqueGain} · 锻炼体质上限 ${capVal.toFixed(2)}×</div>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button class="btn btn-primary btn-sm" onclick="GameUI.onConfirmSecretLayer(${idx}, false)">深入探索（寻宝历练）</button>
+                    <button class="btn btn-jade btn-sm" onclick="GameUI.onConfirmSecretLayer(${idx}, true)">外围淬体锻炼（零遇劫 · 上限${capVal.toFixed(2)}×）</button>
+                  </div>
+                </div>
               `;
             }).join('')}
           </div>
         `;
         document.getElementById('event-modal-footer').innerHTML = `<button class="btn" onclick="GameUI.closeModal('event-modal')">暂不进入</button>`;
+        eventModalShowingPending = false;
         openModal('event-modal');
       }
 
-      function onConfirmSecretLayer(layerIdx) {
+      function onConfirmSecretLayer(layerIdx, trainOnly = false) {
         closeModal('event-modal');
-        const res = GameEngine.playerExploreSecretLayer(layerIdx);
+        const res = GameEngine.playerExploreSecretLayer(layerIdx, { trainOnly });
         renderAll();
         if (!res) return;
         if (res.needConflictChoice && res.secretConflict) { showSecretConflictModal(res.secretConflict); return; }
@@ -4408,11 +4718,24 @@
       }
 
       function showSecretConflictModal(conflict) {
-        pendingSecretConflict = conflict;
-        const v = conflict.visitor;
+        const visitor = conflict.visitor || (conflict.visitorId ? GameEngine.getNpcById(conflict.visitorId) : null);
+        const tileObj = conflict.tile || GameEngine.getTile(conflict.regionId || GameEngine.getState().player.regionId, conflict.tileIndex !== undefined ? conflict.tileIndex : GameEngine.getState().player.tileIndex);
+        GameEngine.setPendingEvent('secret_conflict', {
+          layerIdx: conflict.layerIdx,
+          visitorId: visitor ? visitor.id : conflict.visitorId,
+          regionId: (tileObj && tileObj.regionId) || conflict.regionId || GameEngine.getState().player.regionId,
+          tileIndex: conflict.tileIndex !== undefined ? conflict.tileIndex : (tileObj ? tileObj.idx : GameEngine.getState().player.tileIndex),
+          tileName: (tileObj && tileObj.name) || conflict.tileName || '上古秘境'
+        });
+        renderPendingEventBanner();
+        eventModalShowingPending = true;
+        currentEventModalKind = null;
+        modalReturnStack = [];
+        const vName = visitor ? `${renderNpcInspectLink(visitor)}（${GameUtils.formatRealm(visitor.realmIndex, visitor.subStage)}）` : '神秘高阶散修';
+        const tName = (tileObj && tileObj.name) || conflict.tileName || '秘境';
         document.getElementById('event-modal-title').textContent = '秘境狭路 · 同宝相争';
         document.getElementById('event-modal-body').innerHTML = `
-          <p>${linkifyNarrativeText(`你刚欲深入【${conflict.tile.name}】，迎面撞见`)}${renderNpcInspectLink(v)}（${GameUtils.formatRealm(v.realmIndex, v.subStage)}）${linkifyNarrativeText('同样盯上了前方的古修灵脉洞窟！')}</p>
+          <p>${linkifyNarrativeText(`你刚欲深入【${tName}】，迎面撞见`)}${vName}${linkifyNarrativeText('同样盯上了前方的古修灵脉洞窟！')}</p>
           <div class="choice-stack">
             <button class="choice-btn" onclick="GameUI.onChooseSecretConflict(0)"><strong>1. 强夺退敌（出手交锋）</strong><span class="muted-note">胜出则独占此层全部收益并缴获战利品，败则重伤甚至陨落</span></button>
             <button class="choice-btn" onclick="GameUI.onChooseSecretConflict(1)"><strong>2. 让宝避战（安然退回）</strong><span class="muted-note">不生事端直接退走（不耗寿元、不增煞气）</span></button>
@@ -4424,21 +4747,25 @@
       }
 
       function onChooseSecretConflict(choiceIdx) {
-        if (!pendingSecretConflict) return;
-        const c = pendingSecretConflict;
-        pendingSecretConflict = null;
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'secret_conflict') return;
+        const c = pe.payload;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         closeModal('event-modal');
         const res = GameEngine.resolveSecretConflict(c, choiceIdx);
         renderAll();
+        if (res.fought) { showBattleModal(res.title, res.enemy, res.battleRes, false); return; }
         if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
-        if (res.fought) showBattleModal(res.title, res.enemy, res.battleRes, false);
-        else showEventModal(res.title, `<p>${res.msg}</p>`);
+        showEventModal(res.title, `<p>${res.msg}</p>`);
       }
 
       function showConfrontationModal(ce, prefixMsg = '') {
+        const p = GameEngine.getState().player;
+        const isDead = !p.alive;
         let battleHtml = '';
         if (ce.battleRes) {
-          const pName = GameUtils.escapeHtml(GameEngine.getState().player.name);
+          const pName = GameUtils.escapeHtml(p.name);
           const isExpel = ce.mode === 'compromise_expel';
           const leftLabel = isExpel
             ? `${renderNpcInspectLink(ce.pursuer)}（来犯者）`
@@ -4450,15 +4777,17 @@
               <div class="stat-box"><div class="stat-label">${rightLabel}</div><div class="stat-value gold">${GameUtils.formatNumber(ce.battleRes.defFinal)}</div></div>
             </div>
             <p style="margin-top:6px; font-weight:600;">${ce.battleRes.summary}</p>
+            ${ce.battleRes.attribution ? renderBattleAttributionHtml(ce.battleRes.attribution) : ''}
           `;
         } else if (ce.pursuer) {
           battleHtml = `<div class="muted-note" style="margin-top:6px;">来犯强敌：${renderNpcInspectLink(ce.pursuer)}（${GameUtils.formatRealm(ce.pursuer.realmIndex, ce.pursuer.subStage)}）</div>`;
         }
-        showEventModal(`敌宗上门讨仇 · ${ce.hostileSectName}`, `${prefixMsg}<p>${ce.desc}</p>${battleHtml}`, '知晓', ce.battleRes ? 'combat' : null);
+        showEventModal(`敌宗上门讨仇 · ${ce.hostileSectName}`, `${prefixMsg}<p>${ce.desc}</p>${battleHtml}`, isDead ? '进入身陨结算（时光倒流 / 兵解传功）' : '知晓', ce.battleRes ? 'combat' : null);
       }
 
       function showBattleModal(title, enemy, battleRes, enemyFirst = false) {
         const p = GameEngine.getState().player;
+        const isDead = !p.alive;
         const enemyLink = renderNpcInspectLink(enemy);
         const leftLabel = enemyFirst ? enemyLink : renderPlayerLink(p.name);
         const rightLabel = enemyFirst ? renderPlayerLink(p.name) : enemyLink;
@@ -4475,29 +4804,37 @@
                <div style="font-size:12px; margin-top:3px;">灵石：<b>+${battleRes.lootInfo.lootStones}</b>${battleRes.lootInfo.lootedItems.length > 0 ? `<br>夺得装备：${battleRes.lootInfo.lootedItems.map(i => `<span class="grade-${i.tier}">[${i.gradeName}${i.kind === 'gongfa' ? '功法' : '法宝'}] ${i.name}</span>`).join('、')}` : ''}</div>
              </div>` : '';
         const affixHtml = battleRes.affixNotes && battleRes.affixNotes.length > 0 ? `<div style="margin-top:6px; font-size:12px; color:var(--violet-text);">${battleRes.affixNotes.join('<br>')}</div>` : '';
+        const attrHtml = battleRes.attribution ? renderBattleAttributionHtml(battleRes.attribution) : '';
 
-        showEventModal(title, `
+        showEventModal(isDead ? `${title}（道消身陨）` : title, `
           ${guardianHtml}
           <div class="stat-grid">
-            <div class="stat-box"><div class="stat-label">${leftLabel}</div><div class="stat-value gold">${GameUtils.formatNumber(battleRes.atkFinal)}</div><div class="muted-note">基础 ${GameUtils.formatNumber(battleRes.atkBase)} × 发挥 ${battleRes.atkRoll} ${battleRes.atkTrump ? '× <b style="color:var(--gold-bright)">底牌1.8!</b>' : ''}</div></div>
-            <div class="stat-box"><div class="stat-label">${rightLabel}</div><div class="stat-value gold">${GameUtils.formatNumber(battleRes.defFinal)}</div><div class="muted-note">基础 ${GameUtils.formatNumber(battleRes.defBase)} × 发挥 ${battleRes.defRoll} ${battleRes.defTrump ? '× <b style="color:var(--gold-bright)">底牌1.8!</b>' : ''}</div></div>
+            <div class="stat-box"><div class="stat-label">${leftLabel}</div><div class="stat-value gold">${GameUtils.formatNumber(battleRes.atkFinal)}</div><div class="muted-note">基础 ${GameUtils.formatNumber(battleRes.atkBase)} × 发挥 ${battleRes.atkRoll} ${battleRes.atkTrump ? `× <b style="color:var(--gold-bright)">底牌${battleRes.atkCritMult || 1.8}!</b>` : ''}</div></div>
+            <div class="stat-box"><div class="stat-label">${rightLabel}</div><div class="stat-value gold">${GameUtils.formatNumber(battleRes.defFinal)}</div><div class="muted-note">基础 ${GameUtils.formatNumber(battleRes.defBase)} × 发挥 ${battleRes.defRoll} ${battleRes.defTrump ? `× <b style="color:var(--gold-bright)">底牌${battleRes.defCritMult || 1.8}!</b>` : ''}</div></div>
           </div>
           <p style="margin-top:8px; font-weight:600;">${battleRes.summary}</p>
+          ${attrHtml}
           ${callHelpHtml} ${affixHtml} ${lootHtml}
           ${battleRes.aftermath ? `<p style="margin-top:6px; color:var(--amber-text); font-size:12px;">${battleRes.aftermath}</p>` : ''}
-        `, '知晓', 'combat');
+        `, isDead ? '进入身陨结算（时光倒流 / 兵解传功）' : '知晓', 'combat');
       }
 
       function showWealthAmbushModal(ambushEvent) {
-        pendingAmbush = ambushEvent;
         const p = GameEngine.getState().player;
-        const r = ambushEvent.robber;
+        const r = ambushEvent.robber || (ambushEvent.robberId ? GameEngine.getNpcById(ambushEvent.robberId) : null);
+        const greed = ambushEvent.greed || 30;
+        GameEngine.setPendingEvent('ambush', { robberId: r ? r.id : ambushEvent.robberId, greed });
+        renderPendingEventBanner();
+        eventModalShowingPending = true;
+        currentEventModalKind = null;
+        modalReturnStack = [];
         const surrenderText = p.fabao
           ? `交出本命法宝【${p.fabao.gradeName}${p.fabao.name}】买命`
           : `交出 50% 灵石（${Math.floor(p.spiritStones * 0.5)} 灵石）买命`;
+        const rLink = r ? `${renderNpcInspectLink(r)}（${GameUtils.formatRealm(r.realmIndex, r.subStage)}）` : '强横劫修';
         document.getElementById('event-modal-title').textContent = '怀璧其罪 · 截道劫掠';
         document.getElementById('event-modal-body').innerHTML = `
-          <p>${renderNpcInspectLink(r)}（${GameUtils.formatRealm(r.realmIndex, r.subStage)}）贪婪地盯着你的身家，冷笑拦路：“道友法宝/灵石如此丰厚，何不留下买路财！”</p>
+          <p>${rLink}贪婪地盯着你的身家，冷笑拦路：“道友法宝/灵石如此丰厚，何不留下买路财！”</p>
           <div class="choice-stack">
             <button class="choice-btn" onclick="GameUI.onChooseAmbush(0)">
               <strong>忍辱破财：${surrenderText}</strong>
@@ -4518,26 +4855,41 @@
       }
 
       function onChooseAmbush(choiceIdx) {
-        if (!pendingAmbush) return;
-        const ev = pendingAmbush;
-        pendingAmbush = null;
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'ambush') return;
+        const ev = pe.payload;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         closeModal('event-modal');
         const res = GameEngine.resolveWealthAmbush(ev, choiceIdx);
         renderAll();
+        if (res.fought) { showBattleModal(res.title, res.enemy, res.battleRes, true); return; }
         if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
-        if (res.fought) showBattleModal(res.title, res.enemy, res.battleRes, true);
-        else showEventModal(res.title, `<p>${res.msg}</p>`);
+        showEventModal(res.title, `<p>${res.msg}</p>`);
       }
 
       function showSectDraftModal(draftEvent) {
-        pendingDraft = draftEvent;
         const p = GameEngine.getState().player;
         const sect = GameEngine.getSect(p.sectId);
-        const vg = draftEvent.vanguard;
+        const enemySect = draftEvent.enemySect || (draftEvent.enemySectId ? GameEngine.getSect(draftEvent.enemySectId) : null);
+        const vg = draftEvent.vanguard || (draftEvent.vanguardId ? GameEngine.getNpcById(draftEvent.vanguardId) : null);
         const inSec = Boolean(draftEvent.inSeclusion);
+        GameEngine.setPendingEvent('draft', {
+          atkSectId: draftEvent.atkSect ? draftEvent.atkSect.id : draftEvent.atkSectId,
+          defSectId: draftEvent.defSect ? draftEvent.defSect.id : draftEvent.defSectId,
+          enemySectId: enemySect ? enemySect.id : draftEvent.enemySectId,
+          vanguardId: vg ? vg.id : draftEvent.vanguardId,
+          tileIdx: draftEvent.tileIdx,
+          inSeclusion: inSec
+        });
+        renderPendingEventBanner();
+        eventModalShowingPending = true;
+        currentEventModalKind = null;
+        modalReturnStack = [];
+        const vgHtml = vg ? `${renderNpcInspectLink(vg)}（${GameUtils.formatRealm(vg.realmIndex, vg.subStage)}）` : '敌方先锋';
         document.getElementById('event-modal-title').textContent = `宗门征召令 · ${sect ? sect.name : '宗门'}出征${inSec ? '（闭关惊扰）' : ''}`;
         document.getElementById('event-modal-body').innerHTML = `
-          <p>${linkifyNarrativeText(`宗门与【${draftEvent.enemySect.name}】爆发领土摩擦，急召门下修士赴阵前搏杀！`)}敌方先锋${renderNpcInspectLink(vg)}（${GameUtils.formatRealm(vg.realmIndex, vg.subStage)}）正在阵前叫阵！${inSec ? '<br><span style="color:var(--amber-text);">（你此刻正在闭关静修之中，若强行破关驰援将气血震荡、战力暂时折损）</span>' : ''}</p>
+          <p>${linkifyNarrativeText(`宗门与【${enemySect ? enemySect.name : '敌宗'}】爆发领土摩擦，急召门下修士赴阵前搏杀！`)}敌方先锋${vgHtml}正在阵前叫阵！${inSec ? '<br><span style="color:var(--amber-text);">（你此刻正在闭关静修之中，若强行破关驰援将气血震荡、战力暂时折损）</span>' : ''}</p>
           <div class="choice-stack">
             ${inSec ? `
               <button class="choice-btn" onclick="GameUI.onChooseDraft('force_break')">
@@ -4565,22 +4917,36 @@
       }
 
       function onChooseDraft(accept) {
-        if (!pendingDraft) return;
-        const ev = pendingDraft;
-        pendingDraft = null;
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'draft') return;
+        const ev = pe.payload;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         closeModal('event-modal');
         const res = GameEngine.resolveSectDraft(ev, accept);
         renderAll();
+        if (res.fought) { showBattleModal(res.title, res.enemy, res.battleRes, false); return; }
         if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
-        if (res.fought) showBattleModal(res.title, res.enemy, res.battleRes, false);
-        else showEventModal(res.title, `<p>${res.msg}</p>`);
+        showEventModal(res.title, `<p>${res.msg}</p>`);
       }
 
       function showSectTournamentModal(tourneyEvent) {
-        pendingTourney = tourneyEvent;
+        eventModalShowingPending = true;
+        currentEventModalKind = null;
+        modalReturnStack = [];
         if (tourneyEvent.mode === 'host') {
-          const candTxt = (tourneyEvent.candidates && tourneyEvent.candidates.length > 0)
-            ? `门下弟子 ${tourneyEvent.candidates.map(c => renderNpcInspectLink(c)).join('、')} 等人跃跃欲试。`
+          const candObjs = Array.isArray(tourneyEvent.candidateIds)
+            ? tourneyEvent.candidateIds.map(id => GameEngine.getNpcById(id)).filter(Boolean)
+            : (tourneyEvent.candidates || []);
+          GameEngine.setPendingEvent('tourney', {
+            mode: 'host',
+            sectName: tourneyEvent.sectName,
+            candidateIds: candObjs.map(c => c.id),
+            seedCost: tourneyEvent.seedCost
+          });
+          renderPendingEventBanner();
+          const candTxt = candObjs.length > 0
+            ? `门下弟子 ${candObjs.map(c => renderNpcInspectLink(c)).join('、')} 等人跃跃欲试。`
             : '门下众弟子齐聚演武场，静候前辈坐镇演示道法！';
           document.getElementById('event-modal-title').textContent = `宗门大比 · 坐镇演法（${GameUtils.escapeHtml(tourneyEvent.sectName || '本宗')}）`;
           document.getElementById('event-modal-body').innerHTML = `
@@ -4604,10 +4970,16 @@
           openModal('event-modal');
           return;
         }
-        const opp = tourneyEvent.opponent;
+        const opp = tourneyEvent.opponent || (tourneyEvent.opponentId ? GameEngine.getNpcById(tourneyEvent.opponentId) : null);
+        GameEngine.setPendingEvent('tourney', {
+          mode: 'fighter',
+          opponentId: opp ? opp.id : tourneyEvent.opponentId
+        });
+        renderPendingEventBanner();
+        const oppHtml = opp ? `${renderNpcInspectLink(opp)}（${GameUtils.formatRealm(opp.realmIndex, opp.subStage)}）` : '同门高手';
         document.getElementById('event-modal-title').textContent = '宗门大比 · 同门演武';
         document.getElementById('event-modal-body').innerHTML = `
-          <p>本宗新一届外门/内门演武开坛，同门${renderNpcInspectLink(opp)}（${GameUtils.formatRealm(opp.realmIndex, opp.subStage)}）登台邀战！</p>
+          <p>本宗新一届外门/内门演武开坛，同门${oppHtml}登台邀战！</p>
           <div class="choice-stack">
             <button class="choice-btn" onclick="GameUI.onChooseTournament(true)">
               <strong>登台应战（点到为止切磋）</strong>
@@ -4624,9 +4996,11 @@
       }
 
       function onChooseTournamentHost(choiceIdx) {
-        if (!pendingTourney) return;
-        const ev = pendingTourney;
-        pendingTourney = null;
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'tourney') return;
+        const ev = pe.payload;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         closeModal('event-modal');
         const res = GameEngine.resolveSectTournamentHost(ev, choiceIdx);
         renderAll();
@@ -4634,7 +5008,17 @@
       }
 
       function showMinorTribulationModal(ev) {
-        pendingTribulation = ev;
+        GameEngine.setPendingEvent('tribulation', {
+          realmIndex: ev.realmIndex,
+          isGreat: Boolean(ev.isGreat),
+          year: ev.year,
+          costStones: ev.costStones,
+          hasXian: Boolean(ev.hasXian)
+        });
+        renderPendingEventBanner();
+        eventModalShowingPending = true;
+        currentEventModalKind = null;
+        modalReturnStack = [];
         const tribName = ev && ev.isGreat ? '千年大天劫' : '四百载小天劫';
         document.getElementById('event-modal-title').textContent = `天道考校 · ${tribName}`;
         document.getElementById('event-modal-body').innerHTML = `
@@ -4659,9 +5043,11 @@
       }
 
       function onChooseTribulation(choiceIdx) {
-        if (!pendingTribulation) return;
-        const ev = pendingTribulation;
-        pendingTribulation = null;
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'tribulation') return;
+        const ev = pe.payload;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         closeModal('event-modal');
         const res = GameEngine.resolveMinorTribulation(ev, choiceIdx);
         renderAll();
@@ -4676,26 +5062,44 @@
       }
 
       function onChooseTournament(accept) {
-        if (!pendingTourney) return;
-        const ev = pendingTourney;
-        pendingTourney = null;
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'tourney') return;
+        const ev = pe.payload;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         closeModal('event-modal');
         const res = GameEngine.resolveSectTournament(ev, accept);
         renderAll();
+        if (res.fought) { showBattleModal(res.title, res.enemy, res.battleRes, false); return; }
         if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
-        if (res.fought) showBattleModal(res.title, res.enemy, res.battleRes, false);
-        else showEventModal(res.title, `<p>${res.msg}</p>`);
+        showEventModal(res.title, `<p>${res.msg}</p>`);
       }
 
       function showBountyModal(bountyEvent) {
-        pendingBounty = bountyEvent;
-        const h = bountyEvent.hunter;
+        const h = bountyEvent.hunter || (bountyEvent.hunterId ? GameEngine.getNpcById(bountyEvent.hunterId) : null);
+        const allyIds = Array.isArray(bountyEvent.jointAllyIds)
+          ? bountyEvent.jointAllyIds
+          : (Array.isArray(bountyEvent.jointAllies) ? bountyEvent.jointAllies.map(a => a.id) : []);
+        GameEngine.setPendingEvent('bounty', {
+          hunterId: h ? h.id : bountyEvent.hunterId,
+          isEnforcer: Boolean(bountyEvent.isEnforcer),
+          sectName: bountyEvent.sectName,
+          doubleCost: bountyEvent.doubleCost,
+          isJointAssault: Boolean(bountyEvent.isJointAssault),
+          jointAllyIds: allyIds,
+          jointAllyNames: bountyEvent.jointAllyNames || []
+        });
+        renderPendingEventBanner();
+        eventModalShowingPending = true;
+        currentEventModalKind = null;
+        modalReturnStack = [];
+        const hHtml = h ? `${renderNpcInspectLink(h)}（${GameUtils.formatRealm(h.realmIndex, h.subStage)}）` : '天机血榜缉拿使';
         const jointTxt = bountyEvent.isJointAssault && bountyEvent.jointAllyNames && bountyEvent.jointAllyNames.length > 0
           ? `与同道「<b>${bountyEvent.jointAllyNames.map(n => linkifyNarrativeText(GameUtils.escapeHtml(n))).join('、')}</b>」<b>结阵合击（主战力 +45%）</b>`
           : '';
         document.getElementById('event-modal-title').textContent = '天机血榜 · 缉拿阻截';
         document.getElementById('event-modal-body').innerHTML = `
-          <p>你因杀孽过重已登【天机血榜】！<b>${linkifyNarrativeText(GameUtils.escapeHtml(bountyEvent.sectName))}</b>强者${renderNpcInspectLink(h)}（${GameUtils.formatRealm(h.realmIndex, h.subStage)}）受血榜悬赏跨洲而来${jointTxt ? `，${jointTxt}` : ''}，拦住去路：“交出双倍悬赏灵石 <b>${GameUtils.formatNumber(bountyEvent.doubleCost)} 枚</b>，或留下一命领赏！”</p>
+          <p>你因杀孽过重已登【天机血榜】！<b>${linkifyNarrativeText(GameUtils.escapeHtml(bountyEvent.sectName))}</b>强者${hHtml}受血榜悬赏跨洲而来${jointTxt ? `，${jointTxt}` : ''}，拦住去路：“交出双倍悬赏灵石 <b>${GameUtils.formatNumber(bountyEvent.doubleCost)} 枚</b>，或留下一命领赏！”</p>
           <div class="choice-stack">
             <button class="choice-btn" onclick="GameUI.onChooseBounty(true)">
               <strong>破财消灾：缴纳 ${GameUtils.formatNumber(bountyEvent.doubleCost)} 灵石</strong>
@@ -4712,15 +5116,17 @@
       }
 
       function onChooseBounty(payDouble) {
-        if (!pendingBounty) return;
-        const ev = pendingBounty;
-        pendingBounty = null;
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'bounty') return;
+        const ev = pe.payload;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         closeModal('event-modal');
         const res = GameEngine.resolveBountyHunter(ev, payDouble);
         renderAll();
+        if (res.fought) { showBattleModal(res.title, res.enemy, res.battleRes, true); return; }
         if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
-        if (res.fought) showBattleModal(res.title, res.enemy, res.battleRes, true);
-        else showEventModal(res.title, `<p>${res.msg}</p>`);
+        showEventModal(res.title, `<p>${res.msg}</p>`);
       }
 
       function openXisuiModal() {
@@ -4751,7 +5157,14 @@
       }
 
       function handleStepOutcome(res, prefixTitle = '') {
-        if (res.reason === 'dead') { showGameOverModal(); return; }
+        if (res.reason === 'dead') {
+          if (res.confrontationEvent && res.confrontationEvent.battleRes) { showConfrontationModal(res.confrontationEvent, prefixTitle); return; }
+          if (res.pursuitEvent && res.pursuitEvent.battleRes) { showBattleModal(`${prefixTitle ? '赶路/闭关遇袭 · ' : '【敌宗追杀】'}${res.pursuitEvent.sectName}「${res.pursuitEvent.pursuer.name}」`, res.pursuitEvent.pursuer, res.pursuitEvent.battleRes, true); return; }
+          if (res.nemesisEvent && res.nemesisEvent.battleRes) { showBattleModal(`【死敌千里寻仇】${res.nemesisEvent.nemesis.name}找上门来！`, res.nemesisEvent.nemesis, res.nemesisEvent.battleRes, true); return; }
+          if (res.bountyEvent && res.bountyEvent.battleRes) { showBattleModal(`【天机血榜缉拿】${res.bountyEvent.hunter.name}`, res.bountyEvent.hunter, res.bountyEvent.battleRes, true); return; }
+          showGameOverModal();
+          return;
+        }
         if (res.reason === 'desperate_siege') { showDesperateSiegeModal(res.desperateSiegeEvent); return; }
         if (res.reason === 'high_repel') { showEventModal('敌宗大能威压驱离', `<p>${res.msg}</p>`); return; }
         if (res.reason === 'minor_tribulation') { showMinorTribulationModal(res.minorTribulationEvent); return; }
@@ -4796,7 +5209,7 @@
         ['npc-modal', 'event-modal', 'bag-modal', 'save-slots-modal'].forEach(id => closeModal(id));
         s.viewRegionId = regionId;
         s.selectedTileIndex = tileIndex;
-        rightTab = 'tile';
+        rightTab = focusNpcId ? 'npcs' : 'facility';
         sectPage = 1;
         tileFactionFilter = 'all';
         collapsedFactionGroups = {};
@@ -4848,14 +5261,17 @@
         showEventModal(res.ok ? '抓周礼成' : '提示', `<p>${res.msg}</p>`);
       }
 
-      let pendingJealousy = null;
-
       function showHaremJealousyModal(ev) {
         if (!ev) return;
-        pendingJealousy = ev;
-        const sA = ev.spouseA;
-        const sB = ev.spouseB;
+        const sA = ev.spouseA || (ev.spouseAId ? GameEngine.getNpcById(ev.spouseAId) : null);
+        const sB = ev.spouseB || (ev.spouseBId ? GameEngine.getNpcById(ev.spouseBId) : null);
+        if (!sA || !sB) return;
         const cost = ev.pacifyCost || 100;
+        GameEngine.setPendingEvent('harem_jealousy', { spouseAId: sA.id, spouseBId: sB.id, pacifyCost: cost });
+        renderPendingEventBanner();
+        eventModalShowingPending = true;
+        currentEventModalKind = null;
+        modalReturnStack = [];
         document.getElementById('event-modal-title').textContent = '后宅风波 · 道侣争风吃醋';
         document.getElementById('event-modal-body').innerHTML = `
           <p>道侣 ${renderNpcInspectLink(sA)} 与 ${renderNpcInspectLink(sB)} 近日因修途厚薄互生芥蒂、闭门斗嘴，皆传音问你作何决断：</p>
@@ -4879,9 +5295,11 @@
       }
 
       function onChooseHaremJealousy(choice) {
-        if (!pendingJealousy) return;
-        const ev = pendingJealousy;
-        pendingJealousy = null;
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'harem_jealousy') return;
+        const ev = pe.payload;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         closeModal('event-modal');
         const res = GameEngine.resolveHaremJealousy(ev, choice);
         renderAll();
@@ -4894,7 +5312,8 @@
         showEventModal(res.ok ? '天机血榜 · 揭榜领赏' : '无法揭榜', `<p>${res.msg}</p>`);
       }
 
-      function openClanFamilyModal() {
+      function openClanFamilyModal(isReturnNav = false) {
+        if (!isReturnNav) pushModalReturnAnchor();
         const s = GameEngine.getState();
         const p = s.player;
         const spouseIds = (p.relations.spouseIds && p.relations.spouseIds.length > 0 ? p.relations.spouseIds : (p.relations.spouseId ? [p.relations.spouseId] : []));
@@ -4905,6 +5324,17 @@
         const kidsAdult = (p.childNpcIds || []).map(id => GameEngine.getNpcById(id)).filter(Boolean);
         const master = p.relations.masterId ? GameEngine.getNpcById(p.relations.masterId) : null;
         const apprentices = (p.relations.apprenticeIds || []).map(id => GameEngine.getNpcById(id)).filter(Boolean);
+        const rawArch = GameEngine.getPlayerArchivedRelations ? GameEngine.getPlayerArchivedRelations() : { masterIds: [], apprenticeIds: [], spouseIds: [], childIds: [] };
+        const mapArchId = (id) => {
+          const m = GameEngine.getNpcMemorial ? GameEngine.getNpcMemorial(id) : null;
+          return { id, name: m ? m.name : GameEngine.getEntityDisplayName(id), realmText: m ? m.realmText : '', deathYear: m ? m.deathYear : '' };
+        };
+        const archivedList = [
+          ...(rawArch.masterIds || []).map(id => ({ label: '已故师尊', item: mapArchId(id) })),
+          ...(rawArch.spouseIds || []).map(id => ({ label: '已故道侣', item: mapArchId(id) })),
+          ...(rawArch.apprenticeIds || []).map(id => ({ label: '已故亲传', item: mapArchId(id) })),
+          ...(rawArch.childIds || []).map(id => ({ label: '已故子嗣', item: mapArchId(id) }))
+        ];
 
         const spouseHtml = spouses.length === 0
           ? '<div class="muted-note">暂未迎娶/缔结道侣（结丹/元婴/化神后可拓宽道侣席位，魔修/合欢宗额外 +1）。</div>'
@@ -4958,11 +5388,22 @@
         const lineageHtml = `
           <div style="font-size:12px; color:var(--text-secondary); margin-top:4px;">
             <div>• <b>在世师尊：</b>${master ? `${renderNpcInspectLink(master)}（${GameUtils.formatRealm(master.realmIndex, master.subStage)}）` : '无'}</div>
-            <div>• <b>门下亲传：</b>${apprentices.length > 0 ? apprentices.map(a => `${renderNpcInspectLink(a)}(${GameUtils.formatRealm(a.realmIndex, a.subStage)})`).join('、') : '无'}</div>
+            <div>• <b>门下亲传 (${apprentices.length}/3)：</b>${apprentices.length > 0 ? apprentices.map(a => `${renderNpcInspectLink(a)}(${GameUtils.formatRealm(a.realmIndex, a.subStage)})`).join('、') : '无'}</div>
           </div>
         `;
 
-        showEventModal(`家族宗谱 · ${GameUtils.escapeHtml(p.name)}`, `
+        const archivedHtml = archivedList.length === 0
+          ? '<div class="muted-note">暂未有师尊、道侣、亲传或子嗣先一步坐化/陨落。</div>'
+          : archivedList.map(row => `
+              <div class="intel-row">
+                <span><span class="tag">${row.label}</span> <a href="javascript:void(0)" class="entity-link npc-link" onclick="GameUI.openMemorialModal('${row.item.id}')">${GameUtils.escapeHtml(row.item.name)}</a> <span class="muted-note">(${GameUtils.escapeHtml(row.item.realmText || '')} · 第${row.item.deathYear || '?'}年卒)</span></span>
+                <button class="btn btn-sm" onclick="GameUI.openMemorialModal('${row.item.id}')">观碑志</button>
+              </div>
+            `).join('');
+
+        currentEventModalKind = 'clan_family';
+        eventModalShowingPending = false;
+        showEventModal(`家族宗谱与故人录 · ${GameUtils.escapeHtml(p.name)}`, `
           <div style="margin-bottom:10px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
               <strong style="color:var(--gold-bright);">道侣仙眷 (${spouses.length} / ${maxSp} 席)</strong>
@@ -4974,11 +5415,15 @@
             <strong style="color:var(--cyan-text); display:block; margin-bottom:4px;">家族子嗣 (${kidsMinor.length + kidsAdult.length}) · 成年后年 15% 概率献孝敬灵石</strong>
             <div class="intel-select-list" style="max-height:145px;">${kidsHtml}</div>
           </div>
-          <div class="soft-box">
+          <div class="soft-box" style="margin-bottom:10px;">
             <strong style="color:var(--jade-text);">师徒传承脉络</strong>
             ${lineageHtml}
           </div>
-        `);
+          <div class="soft-box">
+            <strong style="color:var(--text-secondary);">已逝故人录 (${archivedList.length})</strong>
+            <div class="intel-select-list" style="max-height:130px; margin-top:4px;">${archivedHtml}</div>
+          </div>
+        `, '知晓', null, true);
       }
 
       function onDoubleCultivate(reopenNpc = false, spouseNpcId = null) {
@@ -5070,6 +5515,7 @@
         showEventModal(res.ok ? (res.joined ? '随行同道加入' : '礼送离队') : '无法结伴', `<p>${res.msg}</p>`);
       }
       function onMoveToTile(regionId, tileIndex, forceLeave = false, confirmedLong = false) {
+        if (gatePendingEvent()) return;
         const p = GameEngine.getState().player;
         if (!forceLeave && !confirmedLong && p && p.alive && !p.expeditionId && regionId === p.regionId) {
           const estYrs = GameEngine.getTravelYears(p.tileIndex, tileIndex, p.realmIndex, { regionId });
@@ -5113,6 +5559,7 @@
       }
 
       function onTeleport(targetRegionId, forceLeave = false, mode = 'auto') {
+        if (gatePendingEvent()) return;
         const res = GameEngine.teleportPlayer(targetRegionId, forceLeave, mode);
         renderAll();
         if (!res.ok && res.inExpedition) {
@@ -5136,12 +5583,14 @@
       }
 
       function onPassOneYear() {
+        if (gatePendingEvent()) return;
         const res = GameEngine.stepOneYear();
         renderAll();
         handleStepOutcome(res);
       }
 
       function onSeclude(years) {
+        if (gatePendingEvent()) return;
         const res = GameEngine.runSeclusion(years);
         renderAll();
         if (!res.completed) { handleStepOutcome(res); return; }
@@ -5150,6 +5599,7 @@
       }
 
       function onSmartSeclusion() {
+        if (gatePendingEvent()) return;
         const res = GameEngine.runSmartSeclusion(500);
         renderAll();
         if (!res.completed) { handleStepOutcome(res); return; }
@@ -5165,20 +5615,22 @@
       }
 
       function onChallengeSaintChild() {
+        if (gatePendingEvent()) return;
         const out = GameEngine.challengeSaintChild();
         renderAll();
         if (!out.ok) { showEventModal('无法挑战圣子', `<p>${out.msg}</p>`); return; }
+        if (out.res) { showBattleModal(`挑战当代圣子 · ${out.enemy.name}`, out.enemy, out.res, false); return; }
         if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
-        showBattleModal(`挑战当代圣子 · ${out.enemy.name}`, out.enemy, out.res, false);
       }
 
       function onExecuteSectTask(taskId) {
+        if (gatePendingEvent()) return;
         const res = GameEngine.executeSectTask(taskId);
         renderAll();
         if (!res.ok) { showEventModal('宗门委托', `<p>${res.msg}</p>`); return; }
+        if (res.fought) { showBattleModal(`执行宗门委托 · ${res.enemy.name}`, res.enemy, res.battleRes, false); return; }
         if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
-        if (res.fought) showBattleModal(`执行宗门委托 · ${res.enemy.name}`, res.enemy, res.battleRes, false);
-        else showEventModal(res.title, `<p>${res.msg}</p>`);
+        showEventModal(res.title, `<p>${res.msg}</p>`);
       }
 
       function showWarReportModal(rep) {
@@ -5301,6 +5753,7 @@
       }
 
       function onNaturalBreakthrough() {
+        if (gatePendingEvent()) return;
         const res = GameEngine.playerNaturalBreakthrough();
         renderAll();
         if (!res) return;
@@ -5339,6 +5792,7 @@
       }
 
       function onEngageNpc(npcId, isLethal) {
+        if (gatePendingEvent()) return;
         const npc = GameEngine.getNpcById(npcId);
         if (!npc) return;
         closeModal('npc-modal');
@@ -5346,17 +5800,29 @@
         renderAll();
         if (!out.ok) { showEventModal('无法交互', `<p>${out.msg}</p>`); return; }
         if (out.surrenderOffer) { showAiSurrenderModal(out.surrenderOffer); return; }
+        const actualEnemy = (out.res && out.res.targetNpc) || npc;
+        if (out.res) { showBattleModal(isLethal ? `生死搏杀 · ${actualEnemy.name}` : `切磋论道 · ${actualEnemy.name}`, actualEnemy, out.res, false); return; }
         if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
-        const actualEnemy = out.res.targetNpc || npc;
-        showBattleModal(isLethal ? `生死搏杀 · ${actualEnemy.name}` : `切磋论道 · ${actualEnemy.name}`, actualEnemy, out.res, false);
       }
 
       function showAiSurrenderModal(offer) {
-        pendingAiSurrender = offer;
-        const s = offer.sect;
-        document.getElementById('event-modal-title').textContent = `兵临城下 · ${s.name}叩首请降`;
+        const s = offer.sect || (offer.sectId ? GameEngine.getSect(offer.sectId) : null);
+        GameEngine.setPendingEvent('ai_surrender', {
+          sectId: s ? s.id : offer.sectId,
+          npcId: offer.npcId,
+          playerPow: offer.playerPow,
+          jointPower: offer.jointPower,
+          defenderCount: offer.defenderCount,
+          canPersonalVassal: Boolean(offer.canPersonalVassal)
+        });
+        renderPendingEventBanner();
+        eventModalShowingPending = true;
+        currentEventModalKind = null;
+        modalReturnStack = [];
+        const sName = s ? s.name : '敌宗';
+        document.getElementById('event-modal-title').textContent = `兵临城下 · ${sName}叩首请降`;
         document.getElementById('event-modal-body').innerHTML = `
-          <p>你孤身（及同道）携 <b>${GameUtils.formatNumber(offer.playerPow)}</b> 战力踏破山门，【<b>${GameUtils.escapeHtml(s.name)}</b>】${offer.defenderCount} 名守军在大阵下仍仅合 <b>${GameUtils.formatNumber(offer.jointPower)}</b> 战力，全宗上下肝胆俱裂，掌门亲率长老迎出山门请降！</p>
+          <p>你孤身（及同道）携 <b>${GameUtils.formatNumber(offer.playerPow)}</b> 战力踏破山门，【<b>${GameUtils.escapeHtml(sName)}</b>】${offer.defenderCount} 名守军在大阵下仍仅合 <b>${GameUtils.formatNumber(offer.jointPower)}</b> 战力，全宗上下肝胆俱裂，掌门亲率长老迎出山门请降！</p>
           <div class="choice-stack">
             <button class="choice-btn" onclick="GameUI.onResolveAiSurrender('vassal')">
               <strong>1. 纳为${offer.canPersonalVassal ? '私人附庸供奉势力' : '本宗附庸藩属'}（推荐）</strong>
@@ -5377,25 +5843,44 @@
       }
 
       function onResolveAiSurrender(mode) {
-        if (!pendingAiSurrender) return;
-        const offer = pendingAiSurrender;
-        pendingAiSurrender = null;
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'ai_surrender') return;
+        const offer = pe.payload;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         closeModal('event-modal');
-        const out = GameEngine.resolveAiSurrenderChoice(offer.sect.id, offer.npcId, mode);
+        const out = GameEngine.resolveAiSurrenderChoice(offer.sectId, offer.npcId, mode);
+        const sObj = GameEngine.getSect(offer.sectId);
         renderAll();
-        if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
         if (out.surrendered) { showEventModal('慑服山门', `<p>${out.msg}</p>`); return; }
         if (out.res) {
           const actualEnemy = out.res.targetNpc || GameEngine.getNpcById(offer.npcId);
-          showBattleModal(`强屠山门 · ${offer.sect.name}`, actualEnemy, out.res, false);
+          showBattleModal(`强屠山门 · ${sObj ? sObj.name : '敌宗'}`, actualEnemy, out.res, false);
+          return;
         }
+        if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
       }
 
       function showDesperateSiegeModal(ev) {
-        pendingDesperateSiege = ev;
-        document.getElementById('event-modal-title').textContent = `兵临城下 · 绝境求存（${ev.defSect.name}）`;
+        const atkSect = ev.atkSect || (ev.atkSectId ? GameEngine.getSect(ev.atkSectId) : null);
+        const defSect = ev.defSect || (ev.defSectId ? GameEngine.getSect(ev.defSectId) : null);
+        GameEngine.setPendingEvent('desperate_siege', {
+          atkSectId: atkSect ? atkSect.id : ev.atkSectId,
+          defSectId: defSect ? defSect.id : ev.defSectId,
+          regionId: ev.regionId,
+          targetTile: ev.targetTile,
+          expId: ev.expId,
+          atkPow: ev.atkPow,
+          defPow: ev.defPow,
+          isLastTile: Boolean(ev.isLastTile)
+        });
+        renderPendingEventBanner();
+        eventModalShowingPending = true;
+        currentEventModalKind = null;
+        modalReturnStack = [];
+        document.getElementById('event-modal-title').textContent = `兵临城下 · 绝境求存（${defSect ? defSect.name : '本宗'}）`;
         document.getElementById('event-modal-body').innerHTML = `
-          <p>【<b>${GameUtils.escapeHtml(ev.atkSect.name)}</b>】大军已抵${GameEngine.getRegionConfig(ev.regionId).name}城下（敌军战力 <b>${GameUtils.formatNumber(ev.atkPow)}</b> vs 我方守御 <b>${GameUtils.formatNumber(ev.defPow)}</b>）！${ev.isLastTile ? '本宗已退至最后一道山门，退无可退！' : ''}</p>
+          <p>【<b>${GameUtils.escapeHtml(atkSect ? atkSect.name : '敌军')}</b>】大军已抵${GameEngine.getRegionConfig(ev.regionId).name}城下（敌军战力 <b>${GameUtils.formatNumber(ev.atkPow)}</b> vs 我方守御 <b>${GameUtils.formatNumber(ev.defPow)}</b>）！${ev.isLastTile ? '本宗已退至最后一道山门，退无可退！' : ''}</p>
           <div class="choice-stack">
             <button class="choice-btn" onclick="GameUI.onChooseDesperateSiege(true)">
               <strong>1. 忍辱割地赔款称臣 · 保住道统</strong>
@@ -5412,16 +5897,28 @@
       }
 
       function onChooseDesperateSiege(surrender) {
-        if (!pendingDesperateSiege) return;
-        const ev = pendingDesperateSiege;
-        pendingDesperateSiege = null;
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'desperate_siege') return;
+        const ev = pe.payload;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         closeModal('event-modal');
         const out = GameEngine.resolvePlayerDesperateSiege(ev, surrender);
         renderAll();
-        if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
+        if (!GameEngine.getState().player.alive && (!out.warRes || !out.warRes.warReport)) { showGameOverModal(); return; }
         if (out.surrendered) { showEventModal(out.title, `<p>${out.msg}</p>`); return; }
-        if (out.warRes && out.warRes.warReport) { showWarReportModal(out.warRes.warReport); }
-        else if (out.warRes) { showEventModal('城下血战战果', `<p>${out.warRes.summary}</p>`); }
+        const warnBanner = out.surrenderFailedMsg
+          ? `<div class="tag tag-danger" style="display:block; margin-bottom:8px;">⚠️ 遣使称臣未果：${GameUtils.escapeHtml(out.surrenderFailedMsg)}</div>`
+          : '';
+        if (out.warRes && out.warRes.warReport) {
+          showWarReportModal(out.warRes.warReport);
+          if (warnBanner) {
+            const body = document.getElementById('event-modal-body');
+            if (body) body.insertAdjacentHTML('afterbegin', warnBanner);
+          }
+        } else if (out.warRes) {
+          showEventModal('城下血战战果', `${warnBanner}<p>${out.warRes.summary}</p>`);
+        }
       }
 
       function onSeekDao(npcId) {
@@ -5455,8 +5952,9 @@
         showEventModal(res.ok ? '藩属进献天骄' : '征调受阻', `<p>${res.msg}</p>`);
       }
 
-      function onUpgradeTileArray(regionId, tileIndex) {
-        const res = GameEngine.upgradeTileArray(regionId, tileIndex);
+      function onUpgradeTileArray(regionId, tileIndex, chosenType = null) {
+        if (gatePendingEvent()) return;
+        const res = GameEngine.upgradeTileArray(regionId, tileIndex, chosenType);
         renderAll();
         showEventModal(res.ok ? '领地布阵成功' : '布阵受阻', `<p>${res.msg}</p>`);
       }
@@ -5601,12 +6099,13 @@
       }
 
       function onExploreWilderness(regionId, tileIdx) {
+        if (gatePendingEvent()) return;
         const res = GameEngine.exploreWilderness(regionId, tileIdx);
         renderAll();
         if (!res.ok) { showEventModal('荒野游历', `<p>${res.msg}</p>`); return; }
-        if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
         if (res.adventureEvent) { showAdventureModal(res.adventureEvent); return; }
         if (res.fought) { showBattleModal(`荒野遭遇 · ${res.enemy.name}`, res.enemy, res.battleRes, true); return; }
+        if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
         showEventModal('荒野游历', `<p>${res.msg}</p>`);
       }
 
@@ -5658,7 +6157,7 @@
               <div class="muted-note" style="font-size:11.5px; line-height:1.55;">
                 <div>• <b>军师建言：</b>${GameUtils.escapeHtml(plan.advisorText || '')}</div>
                 <div>• <b>行军路线：</b>${plan.blocked ? `<span style="color:var(--crimson-text);">${GameUtils.escapeHtml(plan.advisorText || '道路受阻')}</span>` : `${GameUtils.escapeHtml(plan.startTileName || '')} → ${GameUtils.escapeHtml(plan.targetTileName || '')}（预计 <b>${plan.etaYears || 1} 年</b>抵达）`}</div>
-                ${plan.warCost > 0 ? `<div>• <b>军费开销：</b>消耗宗门底蕴 <b>${GameUtils.formatNumber(plan.warCost)}</b> 灵石${plan.isCrossRegion && !plan.hasBridgehead ? '（含 12,000 跨洲传送大阵 + 双倍军费）' : (plan.isCrossRegion ? '（跨洲双倍军费）' : '')}</div>` : ''}
+                ${plan.warCost > 0 ? `<div>• <b>军费开销：</b>消耗宗门底蕴 <b>${GameUtils.formatNumber(plan.warCost)}</b> 灵石${plan.crossTpCost > 0 ? `（含 ${GameUtils.formatNumber(plan.crossTpCost)} 跨洲传送大阵 + 双倍军费）` : (plan.isCrossRegion ? '（跨洲双倍军费）' : '')}</div>` : ''}
                 <div>• <b>战力比对：</b>我军常规战力 <b>${GameUtils.formatNumber(plan.myPow || 0)}</b> ｜ ${mission === 'defend' ? '来犯敌军战力' : `敌防线${plan.intelUnlocked ? '' : '(迷雾估值)'}`} <b>${GameUtils.formatNumber(plan.estDefPow || 0)}</b></div>
                 ${plan.fogWarning ? `<div style="color:var(--amber-text);">• <b>迷雾提示：</b>${GameUtils.escapeHtml(plan.fogWarning)}</div>` : ''}
                 ${plan.risks && plan.risks.length > 0 ? `<div>• <b>军议警示：</b>${plan.risks.map(r => GameUtils.escapeHtml(r)).join('；')}</div>` : ''}
@@ -5697,7 +6196,20 @@
       }
 
       function showSectUltimatumModal(ev) {
-        pendingUltimatum = ev;
+        GameEngine.setPendingEvent('ultimatum', {
+          killerSectId: ev.killerSectId,
+          victimSectId: ev.victimSectId,
+          victimSectName: ev.victimSectName,
+          killerId: ev.killerId,
+          killerName: ev.killerName,
+          victimName: ev.victimName,
+          victimRole: ev.victimRole,
+          isLeaderOrAncestor: Boolean(ev.isLeaderOrAncestor)
+        });
+        renderPendingEventBanner();
+        eventModalShowingPending = true;
+        currentEventModalKind = null;
+        modalReturnStack = [];
         document.getElementById('event-modal-title').textContent = `兵临山门 · ${ev.victimSectName}最后通牒`;
         document.getElementById('event-modal-body').innerHTML = `
           <p>${linkifyNarrativeText(`本宗门人「${ev.killerName}」近日悍然斩杀了【${ev.victimSectName}】${ev.victimRole}「${ev.victimName}」！对方大怒遣使递上最后通牒：限期交出凶手，否则`)}${ev.isLeaderOrAncestor ? '<b>不死不休发动灭门大战</b>' : '<b>兴兵来伐结为血仇</b>'}！</p>
@@ -5711,9 +6223,11 @@
       }
 
       function onChooseSectUltimatum(handOver) {
-        if (!pendingUltimatum) return;
-        const ev = pendingUltimatum;
-        pendingUltimatum = null;
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'ultimatum') return;
+        const ev = pe.payload;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         closeModal('event-modal');
         const res = GameEngine.resolveSectUltimatum(ev, handOver);
         renderAll();
@@ -5721,33 +6235,70 @@
       }
 
       function showProactiveMasterModal(ev) {
-        pendingProactiveMaster = ev;
-        const m = ev.master || ev.npc;
+        const m = ev.master || ev.npc || (ev.masterId ? GameEngine.getNpcById(ev.masterId) : null);
+        if (!m) return;
+        const p = GameEngine.getState().player;
+        const mSect = m.sectId ? GameEngine.getSect(m.sectId) : null;
+        const sectAlive = Boolean(mSect && mSect.alive);
+        GameEngine.setPendingEvent('proactive_master', { masterId: m.id });
+        renderPendingEventBanner();
+        eventModalShowingPending = true;
+        currentEventModalKind = null;
+        modalReturnStack = [];
+        const sectDesc = sectAlive
+          ? (p.sectId === m.sectId
+            ? `（同属【${GameUtils.escapeHtml(mSect.name)}】）`
+            : `（乃【${renderSectLink(mSect)}】大能，若拜入其门下可顺势拜入该宗）`)
+          : '';
+        let choiceBtnsHtml = '';
+        if (sectAlive && !p.sectId) {
+          choiceBtnsHtml = `
+            <button class="choice-btn" onclick="GameUI.onChooseProactiveMaster(true, true)"><strong>拜师行礼 · 随师尊入【${GameUtils.escapeHtml(mSect.name)}】</strong><span class="muted-note">免除散修入门考验自动加入师尊宗门（修炼 +12% · 获赐功法/法宝，黑名单自动洗白）</span></button>
+            <button class="choice-btn" onclick="GameUI.onChooseProactiveMaster(true, false)"><strong>仅行拜师大礼 · 暂作散修不入宗</strong><span class="muted-note">成为前辈亲传弟子并获见面礼，仍保留散修自由身</span></button>
+          `;
+        } else if (sectAlive && p.sectId && p.sectId !== m.sectId) {
+          const curSect = GameEngine.getSect(p.sectId);
+          choiceBtnsHtml = `
+            <button class="choice-btn" onclick="GameUI.onChooseProactiveMaster(true, true)"><strong>拜师行礼 · 辞离原宗改投【${GameUtils.escapeHtml(mSect.name)}】</strong><span class="muted-note">清算【${curSect ? GameUtils.escapeHtml(curSect.name) : '原宗'}】职务任务与军团绑定后，随师尊入新宗（获赐功法/法宝）</span></button>
+            <button class="choice-btn" onclick="GameUI.onChooseProactiveMaster(true, false)"><strong>拜师行礼 · 保留原宗门籍</strong><span class="muted-note">收下师礼与每日修炼 +12% 增益，仍留守当前宗门</span></button>
+          `;
+        } else {
+          choiceBtnsHtml = `
+            <button class="choice-btn" onclick="GameUI.onChooseProactiveMaster(true, true)"><strong>拜师行礼 · 敬献师礼</strong><span class="muted-note">拜入前辈门下，每日修炼 +12% 且获赐珍藏功法/法宝！</span></button>
+          `;
+        }
         document.getElementById('event-modal-title').textContent = `前辈垂青 · ${m.name}欲收你为徒`;
         document.getElementById('event-modal-body').innerHTML = `
-          <p>高阶前辈${renderNpcInspectLink(m)}（${GameUtils.formatRealm(m.realmIndex, m.subStage)}）观你根骨清奇，意欲收你为亲传弟子并赐下见面礼！</p>
+          <p>高阶前辈${renderNpcInspectLink(m)}（${GameUtils.formatRealm(m.realmIndex, m.subStage)}）${sectDesc}观你根骨清奇，意欲收你为亲传弟子并赐下见面礼！</p>
           <div class="choice-stack">
-            <button class="choice-btn" onclick="GameUI.onChooseProactiveMaster(true)"><strong>拜师行礼 · 敬献师礼</strong><span class="muted-note">拜入前辈门下，每日修炼 +12% 且获赐珍藏功法/法宝！</span></button>
-            <button class="choice-btn" onclick="GameUI.onChooseProactiveMaster(false)"><strong>婉言谢绝 · 独行仙途</strong><span class="muted-note">保持自由之身</span></button>
+            ${choiceBtnsHtml}
+            <button class="choice-btn" onclick="GameUI.onChooseProactiveMaster(false, false)"><strong>婉言谢绝 · 独行仙途</strong><span class="muted-note">保持自由之身</span></button>
           </div>
         `;
         document.getElementById('event-modal-footer').innerHTML = '';
         openModal('event-modal');
       }
 
-      function onChooseProactiveMaster(accept) {
-        if (!pendingProactiveMaster) return;
-        const ev = pendingProactiveMaster;
-        pendingProactiveMaster = null;
+      function onChooseProactiveMaster(accept, joinMasterSect = true) {
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'proactive_master') return;
+        const ev = pe.payload;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         closeModal('event-modal');
-        const res = GameEngine.resolveProactiveMaster(ev, accept);
+        const res = GameEngine.resolveProactiveMaster(ev, accept, joinMasterSect);
         renderAll();
         showEventModal(res.title || '拜师际遇', `<p>${res.msg}</p>`);
       }
 
       function showProactiveApprenticeModal(ev) {
-        pendingProactiveApprentice = ev;
-        const c = ev.candidate || ev.npc;
+        const c = ev.candidate || ev.npc || (ev.candidateId ? GameEngine.getNpcById(ev.candidateId) : null);
+        if (!c) return;
+        GameEngine.setPendingEvent('proactive_apprentice', { candidateId: c.id });
+        renderPendingEventBanner();
+        eventModalShowingPending = true;
+        currentEventModalKind = null;
+        modalReturnStack = [];
         document.getElementById('event-modal-title').textContent = `慕名拜师 · ${c.name}求入师门`;
         document.getElementById('event-modal-body').innerHTML = `
           <p>年轻修士${renderNpcInspectLink(c)}（${GameUtils.formatRealm(c.realmIndex, c.subStage)} · ${c.spiritRoot.subtypeName}）慕你威名登门跪求拜师！</p>
@@ -5761,9 +6312,11 @@
       }
 
       function onChooseProactiveApprentice(accept) {
-        if (!pendingProactiveApprentice) return;
-        const ev = pendingProactiveApprentice;
-        pendingProactiveApprentice = null;
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'proactive_apprentice') return;
+        const ev = pe.payload;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         closeModal('event-modal');
         const res = GameEngine.resolveProactiveApprentice(ev, accept);
         renderAll();
@@ -5771,41 +6324,114 @@
       }
 
       function showNpcVisitModal(ev) {
-        pendingNpcVisit = ev;
-        const n = ev.npc;
-        const foeText = ev.foe
-          ? `${renderNpcInspectLink(ev.foe)}（${GameUtils.formatRealm(ev.foe.realmIndex, ev.foe.subStage)}）`
+        const n = ev.npc || (ev.npcId ? GameEngine.getNpcById(ev.npcId) : null);
+        const foe = ev.foe || (ev.foeId ? GameEngine.getNpcById(ev.foeId) : null);
+        if (!n) return;
+        GameEngine.setPendingEvent('npc_visit', {
+          npcId: n.id,
+          visitType: ev.visitType,
+          foeId: foe ? foe.id : (ev.foeId || null)
+        });
+        renderPendingEventBanner();
+        eventModalShowingPending = true;
+        currentEventModalKind = null;
+        modalReturnStack = [];
+
+        const foeText = foe
+          ? `${renderNpcInspectLink(foe)}（${GameUtils.formatRealm(foe.realmIndex, foe.subStage)}）`
           : '不明高危恶修';
         const descMap = {
           gift_talk: `故人${renderNpcInspectLink(n)}远道携礼登门拜访，邀你把茶论道半日。`,
           rescue: `故人${renderNpcInspectLink(n)}身负创伤狼狈奔来求援：故人遭高危恶修「${foeText}」追杀，恳请你出手迎战击退强敌！`,
           outing: `故人${renderNpcInspectLink(n)}兴致勃勃登门邀约，欲与你结伴巡游黑市珍宝奇地！`
         };
+        let choicesHtml = '';
+        if (ev.visitType === 'rescue') {
+          const preview = GameEngine.getNpcVisitRescuePreview({ npcId: n.id, foeId: foe ? foe.id : ev.foeId });
+          if (preview && preview.gap >= 2) {
+            const p = GameEngine.getState().player;
+            const escortStr = (preview.pillKey && p.pills[preview.pillKey] > 0)
+              ? `消耗 1 枚【${preview.pillName}】（或 ${GameUtils.formatNumber(preview.stoneCost)} 灵石）掩护隐遁`
+              : `耗费 ${GameUtils.formatNumber(preview.stoneCost)} 灵石布设遁符护其脱逃`;
+            const arrEstObj = preview.arrayEst;
+            const estPowerText = arrEstObj
+              ? `当前依托【${GameUtils.escapeHtml(arrEstObj.ownerSectName)}】守军(${arrEstObj.defenderCount}人 · ×${(arrEstObj.arrayMult || 1).toFixed(2)})大阵估值 <b>${GameUtils.formatNumber(arrEstObj.totalEst)}</b> vs 敌方 <b>${GameUtils.formatNumber(preview.foePow)}</b>`
+              : `当前不在己方/友盟大阵覆盖下（自身战力 <b>${GameUtils.formatNumber(GameEngine.calcCombatPower(p))}</b> vs 敌方 <b>${GameUtils.formatNumber(preview.foePow)}</b>）`;
+            const isDangerWarn = !arrEstObj || arrEstObj.dangerous;
+            const dangerWarn = isDangerWarn
+              ? '<span style="color:var(--crimson-text); font-weight:700;"> ⚠️危险警告：战力差距悬殊或无法破除大境界压制，硬抗极可能惨烈身陨！</span>'
+              : '<span style="color:var(--jade-text);"> 可借本土大阵一战！</span>';
+            choicesHtml = `
+              <div class="tag tag-warn" style="display:block; margin-bottom:8px;">⚠️ 追兵境界高于你 ${preview.gap} 大阶！已开启高阶求援非自杀避险抉择</div>
+              <button class="choice-btn" onclick="GameUI.onChooseNpcVisit('escort')"><strong>1. 破财相护 / 赠丹掩遁（推荐 · 零风险）</strong><span class="muted-note">${escortStr}，故人安全脱险且好感 +10~15</span></button>
+              <button class="choice-btn" onclick="GameUI.onChooseNpcVisit('array')"><strong>2. 呼唤本土/宗门护山大阵联手拒敌</strong><span class="muted-note">${estPowerText}${dangerWarn}</span></button>
+              <button class="choice-btn" onclick="GameUI.onChooseNpcVisit('apologize')"><strong>3. 实力悬殊 · 诚恳告罪辞援</strong><span class="muted-note">正派/中立故人通常体谅（好感 -0~5），阴戾者降 -10~15</span></button>
+            `;
+          } else {
+            choicesHtml = `
+              <button class="choice-btn" onclick="GameUI.onChooseNpcVisit(true)"><strong>拔剑相助 · 与负伤故人并肩迎敌</strong><span class="muted-note">${n.name}将以 60%~70% 伤残战力协同合击（本土大阵同效），胜出好感 +25！</span></button>
+              <button class="choice-btn" onclick="GameUI.onChooseNpcVisit(false)"><strong>闭关谢客</strong><span class="muted-note">谢绝此次赴援（好感 -15）</span></button>
+            `;
+          }
+        } else {
+          choicesHtml = `
+            <button class="choice-btn" onclick="GameUI.onChooseNpcVisit(true)"><strong>欣然相迎 · 共赴盛约</strong><span class="muted-note">大幅提升好感度，并有机会获赠奇珍/洗髓残片/灵石修为</span></button>
+            <button class="choice-btn" onclick="GameUI.onChooseNpcVisit(false)"><strong>闭关谢客</strong><span class="muted-note">谢绝此次来访</span></button>
+          `;
+        }
         document.getElementById('event-modal-title').textContent = `故人来访 · ${n.name}`;
         document.getElementById('event-modal-body').innerHTML = `
           <p>${descMap[ev.visitType] || descMap.gift_talk}</p>
-          <div class="choice-stack">
-            <button class="choice-btn" onclick="GameUI.onChooseNpcVisit(true)"><strong>${ev.visitType === 'rescue' ? '拔剑相助 · 迎战强敌' : '欣然相迎 · 共赴盛约'}</strong><span class="muted-note">${ev.visitType === 'rescue' ? '立刻与追杀恶修交手！胜出可大幅提升故人好感并获重谢' : '大幅提升好感度，并有机会获赠奇珍/洗髓残片/灵石修为'}</span></button>
-            <button class="choice-btn" onclick="GameUI.onChooseNpcVisit(false)"><strong>闭关谢客</strong><span class="muted-note">谢绝此次来访（求援时拒之门外会小幅降低好感）</span></button>
-          </div>
+          <div class="choice-stack">${choicesHtml}</div>
         `;
         document.getElementById('event-modal-footer').innerHTML = '';
         openModal('event-modal');
       }
 
-      function onChooseNpcVisit(accept) {
-        if (!pendingNpcVisit) return;
-        const ev = pendingNpcVisit;
-        pendingNpcVisit = null;
+      function onChooseNpcVisit(acceptOrAction) {
+        const pe = GameEngine.getPendingEvent();
+        if (!pe || pe.type !== 'npc_visit') return;
+        const ev = pe.payload;
+        GameEngine.clearPendingEvent(false);
+        eventModalShowingPending = false;
         closeModal('event-modal');
-        const res = GameEngine.resolveNpcVisitChoice(ev, accept);
+        const res = GameEngine.resolveNpcVisitChoice(ev, acceptOrAction);
         renderAll();
-        if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
+        if (res.retry) {
+          showNpcVisitModal(ev);
+          const body = document.getElementById('event-modal-body');
+          if (body) body.insertAdjacentHTML('afterbegin', `<div class="tag tag-danger" style="display:block; margin-bottom:8px;">${res.msg}</div>`);
+          return;
+        }
         if (res.fought && res.enemy && res.battleRes) {
           showBattleModal(res.title || `危机交锋 · ${res.enemy.name}`, res.enemy, res.battleRes, false);
           return;
         }
+        if (!GameEngine.getState().player.alive) { showGameOverModal(); return; }
         showEventModal(res.title || '故人造访', `<p>${res.msg}</p>`);
+      }
+
+      function reopenPendingEvent() {
+        const pe = GameEngine.getPendingEvent ? GameEngine.getPendingEvent() : null;
+        if (!pe) { renderPendingEventBanner(); return; }
+        const p = pe.payload || {};
+        switch (pe.type) {
+          case 'adventure': showAdventureModal(p.adv, p.elapsedYears || null); break;
+          case 'ambush': showWealthAmbushModal(p); break;
+          case 'draft': showSectDraftModal(p); break;
+          case 'desperate_siege': showDesperateSiegeModal(p); break;
+          case 'ai_surrender': showAiSurrenderModal(p); break;
+          case 'tourney': showSectTournamentModal(p); break;
+          case 'bounty': showBountyModal(p); break;
+          case 'secret_conflict': showSecretConflictModal(p); break;
+          case 'ultimatum': showSectUltimatumModal(p); break;
+          case 'proactive_master': showProactiveMasterModal(p); break;
+          case 'proactive_apprentice': showProactiveApprenticeModal(p); break;
+          case 'npc_visit': showNpcVisitModal(p); break;
+          case 'tribulation': showMinorTribulationModal(p); break;
+          case 'harem_jealousy': showHaremJealousyModal(p); break;
+          default: GameEngine.clearPendingEvent(); renderAll(); break;
+        }
       }
 
       function onExportSave() {
@@ -5891,7 +6517,9 @@
           const openModals = Array.from(document.querySelectorAll('.modal-backdrop.open'));
           if (openModals.length === 0) return;
           openModals.sort((a, b) => (Number(b.style.zIndex || 1000)) - (Number(a.style.zIndex || 1000)));
-          closeModal(openModals[0].id);
+          const topModal = openModals[0];
+          if (topModal.id === 'gameover-modal' && GameEngine.getState() && GameEngine.getState().player && !GameEngine.getState().player.alive) return;
+          closeModal(topModal.id);
         });
         showTitleScreen();
       }
@@ -5899,9 +6527,9 @@
       return {
         boot, toggleTheme, showTitleScreen, openHallOfFameModal, onContinueAutoSave, openSaveSlotsModal, onSaveToSlot, onLoadFromSlot, onDeleteSlot,
         openCreateCharModal, setCreateMode, setDraftGender, rerollDraftName, randomizeDraft, rerollDraftRegions, updateDraft, renderCreateCharModal, confirmCreateChar,
-        switchCenterTab, switchLeftTab, switchRightTab, switchToPlayerSectTab, switchRegion, setLogFilter, setChronicleRegion, setTileNpcPage, setSectPage, setRoguePage,
+        switchCenterTab, switchLeftTab, switchRightTab, switchToPlayerSectTab, switchRegion, setLogFilter, toggleLogMajorOnly, setChronicleRegion, setTileNpcPage, setSectPage, setRoguePage,
         setTileFactionFilter, toggleFactionGroup, toggleExpandFactionGroup,
-        openModal, closeModal, selectTile, jumpToTile, focusPlayerTile, openNpcModal, goBackNpcModal, setNpcModalTab, openPlayerBioModal, openClanFamilyModal, openSectInspect, openMemorialModal, openChildInfoModal, renderNpcInspectLink,
+        openModal, closeModal, selectTile, jumpToTile, focusPlayerTile, openNpcModal, goBackNpcModal, setNpcModalTab, openPlayerBioModal, openClanFamilyModal, openSectInspect, openMemorialModal, openChildInfoModal, renderNpcInspectLink, reopenPendingEvent, goBackEventModal,
         openBagModal, openFoundSectModal, onConfirmFoundSect, openXisuiModal, onChooseXisui, openChildZhuazhouModal, onChooseChildZhuazhou,
         onMoveToTile, onConfirmLeaveExpeditionAndMove, onTeleport, onConfirmLeaveExpeditionAndTeleport, onPassOneYear, onSeclude, onSmartSeclusion, onNaturalBreakthrough,
         onGiftNpc, onGiftItemToNpc, onTalkNpc, onSparNpc, onSeekDao, onTeachDisciple, onToggleCompanion, onDoubleCultivate, onAcceptBounty, onChooseHaremJealousy,
