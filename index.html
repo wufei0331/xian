@@ -152,6 +152,11 @@
     * { box-sizing: border-box; margin: 0; padding: 0; }
     ::selection { background: rgba(158, 42, 34, 0.18); color: var(--ink-heavy); }
 
+    :root { --ui-scale: 1; }
+    html[data-font="md"] { --ui-scale: 1; }
+    html[data-font="lg"] { --ui-scale: 1.09; }
+    html[data-font="xl"] { --ui-scale: 1.18; }
+
     html, body {
       height: 100%;
       background-color: var(--paper-base);
@@ -159,7 +164,7 @@
       background-size: 460px 460px;
       color: var(--ink-heavy);
       font-family: var(--font-sans);
-      font-size: 13px;
+      font-size: calc(13px * var(--ui-scale, 1));
       line-height: 1.58;
       overflow: hidden;
       -webkit-tap-highlight-color: transparent;
@@ -365,6 +370,12 @@
     .btn:disabled { opacity: 0.42; cursor: not-allowed; }
     .btn-primary { background: var(--shutter-ink); color: var(--shutter-text); box-shadow: 0 3px 10px rgba(24, 44, 35, 0.18); }
     .btn-primary:hover:not(:disabled) { background: var(--shutter-ink-deep); color: var(--shutter-text); }
+    html[data-theme="night"] .btn-primary {
+      background: #467F67;
+      color: #FAF6EC;
+      box-shadow: 0 0 0 1.5px rgba(228, 189, 136, 0.80), 0 4px 14px rgba(0, 0, 0, 0.36);
+    }
+    html[data-theme="night"] .btn-primary:hover:not(:disabled) { background: #539478; color: #FAF6EC; }
     .btn-jade { background: var(--jade-bg); color: var(--jade-text); }
     .btn-jade:hover:not(:disabled) { background: rgba(39, 68, 55, 0.18); color: var(--jade-text); }
     .btn-danger { background: var(--seal-red); color: var(--seal-ink); }
@@ -499,19 +510,32 @@
 
     /* ================= 中栏：5×5 无边框水墨舆图 + 天下大势流水 ================= */
     .center-body { display: flex; flex-direction: column; padding: 2px 4px 0; gap: 10px; flex: 1; min-height: 0; overflow: hidden; }
-    .region-tabs { display: flex; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+    .region-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; flex-shrink: 0; }
     .region-tab-btn {
-      padding: 5px 12px; border: none; background: transparent;
-      color: var(--ink-light); cursor: pointer;
-      font-family: var(--font-serif); font-size: 13px; font-weight: 600;
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      min-width: 0; padding: 5px 8px; border: none; background: rgba(23, 26, 24, 0.045);
+      color: var(--ink-mid); cursor: pointer;
+      font-family: var(--font-serif); font-size: calc(12.5px * var(--ui-scale, 1)); font-weight: 600;
       border-radius: 99px 14px 99px 16px / 16px 99px 14px 99px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
       transition: background-color 0.16s ease, color 0.16s ease, transform 0.14s ease;
     }
+    html[data-theme="night"] .region-tab-btn { background: rgba(234, 230, 218, 0.065); }
     .region-tab-btn:hover { color: var(--ink-heavy); transform: translateY(-1px); }
     .region-tab-btn.active {
       color: var(--shutter-text); background: var(--shutter-ink);
       box-shadow: 0 3px 10px rgba(24, 44, 35, 0.18);
     }
+    html[data-theme="night"] .region-tab-btn.active {
+      background: #467F67; color: #FAF6EC;
+      box-shadow: 0 0 0 1px rgba(228, 189, 136, 0.65);
+    }
+    .reg-here-dot {
+      width: 6px; height: 6px; border-radius: 50%;
+      background: var(--seal-red); flex-shrink: 0;
+    }
+    .region-tab-btn.active .reg-here-dot { background: #FBF6EC; }
+    .reg-pct { font-size: 0.86em; opacity: 0.82; font-variant-numeric: tabular-nums; }
 
     .map-grid {
       display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -604,8 +628,9 @@
       background: var(--seal-red); color: var(--seal-ink);
       font-size: 9.5px; font-weight: 700; transform: rotate(-2deg);
     }
-    .tile-name { font-family: var(--font-serif); font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
-    .tile-sub { font-size: 10.5px; opacity: 0.82; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+    .player-pin .pin-short { display: none; }
+    .tile-name { font-family: var(--font-serif); font-size: calc(12.5px * var(--ui-scale, 1)); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+    .tile-sub { font-size: calc(10.5px * var(--ui-scale, 1)); opacity: 0.82; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
 
     /* 天下大势：直接印在宣纸上的无框编年流水 */
     .center-log-box { flex: 1; min-height: 140px; display: flex; flex-direction: column; margin-top: 6px; overflow: hidden; }
@@ -753,49 +778,95 @@
     .seclude-popover.open { display: flex; animation: modalIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 
     /* =========================================================================
-       手机端自适应（< 1024px）：首屏全幅 5×5 无边框水墨舆图 + 底部三区操控
+       手机端自适应（< 1024px）：自适应大号字 + 极简 5×5 舆图 + 一屏零滚动直达行动面板
        ========================================================================= */
     @media (max-width: 1023px) {
+      :root { --ui-scale: 1.14; }
+      html[data-font="md"] { --ui-scale: 1.14; }
+      html[data-font="lg"] { --ui-scale: 1.24; }
+      html[data-font="xl"] { --ui-scale: 1.34; }
+
+      .btn { font-size: calc(12px * var(--ui-scale)); padding: 7px 12px; }
+      .btn-sm { font-size: calc(11.5px * var(--ui-scale)); padding: 5px 10px; }
+      .muted-note { font-size: calc(11.5px * var(--ui-scale)); }
+      .sub-tab-btn { font-size: calc(13px * var(--ui-scale)); }
+      .detail-title { font-size: calc(18px * var(--ui-scale)); }
+      .detail-desc, .log-item, .chronicle-item, .bio-item { font-size: calc(12.5px * var(--ui-scale)); }
+      .npc-card-name { font-size: calc(13.5px * var(--ui-scale)); }
+      .npc-card-info, .equip-box, .stat-label { font-size: calc(11.5px * var(--ui-scale)); }
+      .stat-value { font-size: calc(14px * var(--ui-scale)); }
+      .modal-body { font-size: calc(13px * var(--ui-scale)); }
+
       .title-folio { grid-template-columns: 1fr; }
-      .title-cover-col { padding: 26px 22px; }
-      .title-actions-col { padding: 22px; }
+      .title-cover-col { padding: 24px 20px; }
+      .title-actions-col { padding: 20px; }
 
-      .app-masthead { height: 46px; padding: 0 12px; gap: 8px; }
-      .masthead-pop, .masthead-nav { display: none !important; }
-      .masthead-brand { font-size: 15.5px; letter-spacing: 0.06em; }
+      .app-masthead { height: 44px; padding: 0 10px; gap: 6px; }
+      .masthead-brand, .masthead-pop, .masthead-nav { display: none !important; }
+      .masthead-year { font-size: calc(12.5px * var(--ui-scale)); }
+      .masthead-right { gap: 5px; }
+      .masthead-right .btn-sm, .theme-toggle-btn { padding: 4px 8px; font-size: calc(11px * var(--ui-scale)); }
 
-      .mobile-player-bar { display: block; flex-shrink: 0; padding: 2px 12px 6px; }
-      .mpb-row { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; color: var(--ink-heavy); gap: 8px; }
+      .mobile-player-bar { display: block; flex-shrink: 0; padding: 2px 12px 5px; }
+      .mpb-row { display: flex; justify-content: space-between; align-items: baseline; font-size: calc(12px * var(--ui-scale)); color: var(--ink-heavy); gap: 8px; }
       .mpb-bar { height: 3px; background: var(--ink-ghost); margin-top: 4px; border-radius: 99px; overflow: hidden; }
       .mpb-fill { height: 100%; background: var(--shutter-ink); transition: width 0.35s ease; }
 
-      .mobile-center-tabs { display: flex; gap: 14px; padding: 2px 12px 4px; flex-shrink: 0; }
+      .mobile-center-tabs { display: flex; gap: 16px; padding: 2px 12px 4px; flex-shrink: 0; }
+      .mobile-center-tabs .sub-tab-btn { font-size: calc(13px * var(--ui-scale)); padding: 3px 0 5px; }
 
       .app-workspace { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 0; gap: 0; position: relative; }
-      .center-col { flex: 1; overflow-y: auto; padding: 4px 12px 88px; }
+      .center-col { flex: 1; overflow-y: auto; padding: 4px 10px 76px; }
       .center-body { padding: 0; overflow: visible; flex: none; height: auto; }
-      #map-view { height: auto !important; flex: none !important; overflow: visible !important; }
+      #map-view { height: auto !important; flex: none !important; overflow: visible !important; gap: 7px !important; }
+      #map-view.mobile-map-only .center-log-box { display: none !important; }
+      #map-view.mobile-logs-only .region-tabs,
+      #map-view.mobile-logs-only .map-grid,
+      #map-view.mobile-logs-only .mobile-tile-strip { display: none !important; }
+      #map-view.mobile-logs-only .center-log-box { display: flex !important; margin-top: 0; min-height: 280px; }
+
       .sub-directory { overflow: visible; flex: none; padding-bottom: 24px; }
       .sub-scroll { overflow: visible; }
 
       .region-tabs { gap: 5px; }
-      .region-tab-btn { font-size: 11.5px; padding: 4px 9px; }
-      .map-grid { gap: 5px; }
-      .map-tile { min-height: 55px; padding: 5px 4px; border-radius: 14px 7px 12px 8px; }
-      .tile-top { font-size: 9px; }
-      .tile-svg { width: 11px; height: 11px; }
-      .tile-name { font-size: 11px; }
-      .tile-sub { display: none; }
+      .region-tab-btn { font-size: min(13.5px, calc(11px * var(--ui-scale))); padding: 5px 4px; gap: 3px; }
 
-      .mobile-tile-strip {
-        display: flex; justify-content: space-between; align-items: center; gap: 8px;
-        margin-top: 4px; padding: 9px 12px; border-radius: 14px 8px 12px 9px;
-        background: var(--paper-wash);
+      /* 手机端 5×5 小格极简展示：居中图标 + 精简短名 + 主角红点，告别字挤字与重复 */
+      .map-grid { gap: 5px; padding: 5px; border-radius: 16px; }
+      .map-tile {
+        min-height: 52px; padding: 5px 3px;
+        border-radius: 13px 7px 11px 8px;
+        align-items: center; justify-content: center; text-align: center; gap: 3px;
       }
-      .mts-title { font-family: var(--font-serif); font-size: 14.5px; font-weight: 700; color: var(--ink-heavy); }
-      .mts-sub { font-size: 11px; color: var(--ink-mid); margin-top: 1px; }
+      .tile-top { justify-content: center; width: 100%; }
+      .tile-badge span, .tile-npc-count, .tile-sub { display: none !important; }
+      .tile-svg { width: 15px; height: 15px; }
+      .player-pin {
+        position: absolute; top: 3px; right: 3px;
+        font-size: 9px; padding: 0 3px; line-height: 1.25;
+      }
+      .player-pin .pin-full { display: none; }
+      .player-pin .pin-short { display: inline; }
+      .tile-name {
+        font-size: min(13.5px, calc(11px * var(--ui-scale)));
+        line-height: 1.2; width: 100%; text-align: center; margin-top: 0;
+      }
 
-      .center-log-box { min-height: 200px; overflow: visible; margin-top: 10px; }
+      /* 手机端地图下方：当前地界直达「可行之事」行动罗盘 */
+      .mobile-tile-strip {
+        display: flex; flex-direction: column; gap: 8px;
+        margin-top: 2px; padding: 10px 12px;
+        border-radius: 16px 9px 14px 10px;
+        background: var(--sheet-bg);
+        box-shadow: 0 4px 14px rgba(23, 26, 24, 0.08);
+      }
+      .mts-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+      .mts-title { font-family: var(--font-serif); font-size: calc(14.5px * var(--ui-scale)); font-weight: 700; color: var(--ink-heavy); }
+      .mts-sub { font-size: calc(11px * var(--ui-scale)); color: var(--ink-mid); margin-top: 1px; }
+      .mts-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+      .mts-actions .btn { width: 100%; justify-content: center; padding: 8px 8px; font-size: calc(12px * var(--ui-scale)); }
+
+      .center-log-box { min-height: 200px; overflow: visible; margin-top: 6px; }
       .log-list { overflow: visible; padding-bottom: 12px; }
 
       .rail-col, .inspector-col {
@@ -819,7 +890,7 @@
       .dock-btn {
         height: 44px; border: none; border-radius: 14px 8px 14px 8px;
         background: rgba(23, 26, 24, 0.065); color: var(--ink-heavy);
-        font-family: var(--font-serif); font-size: 12.5px; font-weight: 700; cursor: pointer;
+        font-family: var(--font-serif); font-size: calc(12px * var(--ui-scale)); font-weight: 700; cursor: pointer;
       }
       html[data-theme="night"] .dock-btn { background: rgba(234, 230, 218, 0.09); }
       .dock-btn.active { background: var(--seal-red); color: var(--seal-ink); }
@@ -827,13 +898,14 @@
       .dock-year {
         height: 44px; border: none; border-radius: 16px 8px 16px 8px;
         background: var(--shutter-ink); color: var(--shutter-text);
-        font-family: var(--font-serif); font-size: 13px; font-weight: 700; cursor: pointer;
+        font-family: var(--font-serif); font-size: calc(12.5px * var(--ui-scale)); font-weight: 700; cursor: pointer;
         box-shadow: 0 4px 12px rgba(24, 44, 35, 0.22);
       }
+      html[data-theme="night"] .dock-year { background: #467F67; }
       .dock-seclude {
         height: 44px; border: none; border-radius: 14px 8px 14px 8px;
         background: var(--gold-soft); color: var(--ink-heavy);
-        font-family: var(--font-serif); font-size: 12px; font-weight: 700; cursor: pointer;
+        font-family: var(--font-serif); font-size: calc(11.5px * var(--ui-scale)); font-weight: 700; cursor: pointer;
       }
 
       .modal-backdrop { align-items: flex-end; padding: 0; }
@@ -860,7 +932,8 @@
 
   <!-- 开屏：宣纸书卷对开扉页 -->
   <section class="title-screen" id="title-screen">
-    <div class="title-top-bar">
+    <div class="title-top-bar" style="display:flex; gap:8px; align-items:center;">
+      <button class="theme-toggle-btn" id="title-font-btn" onclick="GameUI.cycleFontScale()" title="调节界面字号">字·标准</button>
       <button class="theme-toggle-btn" id="title-theme-btn" onclick="GameUI.toggleTheme()" title="切换昼夜界面"></button>
     </div>
     <div class="title-folio">
@@ -899,6 +972,7 @@
       <div class="masthead-right">
         <button class="btn btn-sm" id="btn-my-sect-tab" onclick="GameUI.switchToPlayerSectTab()" style="display:none;">本宗</button>
         <button class="btn btn-sm" onclick="GameUI.focusPlayerTile()">定位</button>
+        <button class="btn btn-sm" id="font-scale-btn" onclick="GameUI.cycleFontScale()" title="调节界面字号（标准/偏大/特大）">字·标准</button>
         <button class="btn btn-sm" onclick="GameUI.openSaveSlotsModal(true)">存档</button>
         <button class="theme-toggle-btn" id="header-theme-btn" onclick="GameUI.toggleTheme()" title="切换昼夜界面"></button>
       </div>
@@ -906,9 +980,10 @@
 
     <div class="mobile-player-bar" id="mobile-player-bar"></div>
     <div class="mobile-center-tabs" id="mobile-center-tabs">
-      <button class="sub-tab-btn active" data-mtab="map" onclick="GameUI.switchCenterTab('map')">四大洲舆图</button>
-      <button class="sub-tab-btn" data-mtab="rogue" onclick="GameUI.switchCenterTab('rogue')">散修名录</button>
-      <button class="sub-tab-btn" data-mtab="chronicle" onclick="GameUI.switchCenterTab('chronicle')">九州编年史</button>
+      <button class="sub-tab-btn active" data-mtab="map" onclick="GameUI.switchCenterTab('map')">舆图</button>
+      <button class="sub-tab-btn" data-mtab="logs" onclick="GameUI.switchCenterTab('logs')">大势</button>
+      <button class="sub-tab-btn" data-mtab="rogue" onclick="GameUI.switchCenterTab('rogue')">散修</button>
+      <button class="sub-tab-btn" data-mtab="chronicle" onclick="GameUI.switchCenterTab('chronicle')">编年</button>
     </div>
 
     <div class="sheet-backdrop" id="sheet-backdrop" onclick="GameUI.closeMobileSheets()"></div>
@@ -1467,7 +1542,37 @@
       let fxAnimFrame = null;
 
       const THEME_STORAGE_KEY = 'xiuxian_ui_theme';
+      const FONT_SCALE_KEY = 'xiuxian_ui_font_scale';
       let currentTheme = 'day';
+      let fontScale = 'md';
+      const FONT_LABELS = { md: '字·标准', lg: '字·偏大', xl: '字·特大' };
+
+      function applyFontScale(scale) {
+        const s = (scale === 'lg' || scale === 'xl') ? scale : 'md';
+        fontScale = s;
+        document.documentElement.setAttribute('data-font', s);
+        const label = FONT_LABELS[s];
+        const b1 = document.getElementById('font-scale-btn');
+        const b2 = document.getElementById('title-font-btn');
+        if (b1) b1.textContent = label;
+        if (b2) b2.textContent = label;
+      }
+
+      function initFontScale() {
+        let saved = 'md';
+        try {
+          const v = localStorage.getItem(FONT_SCALE_KEY);
+          if (v === 'md' || v === 'lg' || v === 'xl') saved = v;
+        } catch (_) {}
+        applyFontScale(saved);
+      }
+
+      function cycleFontScale() {
+        const order = ['md', 'lg', 'xl'];
+        const next = order[(order.indexOf(fontScale) + 1) % order.length];
+        applyFontScale(next);
+        try { localStorage.setItem(FONT_SCALE_KEY, next); } catch (_) {}
+      }
 
       const SUN_ICON_SVG = '<svg class="ui-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
       const MOON_ICON_SVG = '<svg class="ui-icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
@@ -2199,14 +2304,19 @@
       // ================= 页签与渲染 =================
       function switchCenterTab(tab) {
         centerTab = tab;
-        document.getElementById('tab-map-btn').classList.toggle('active', tab === 'map');
+        document.getElementById('tab-map-btn').classList.toggle('active', tab === 'map' || tab === 'logs');
         document.getElementById('tab-rogue-btn').classList.toggle('active', tab === 'rogue');
         document.getElementById('tab-chronicle-btn').classList.toggle('active', tab === 'chronicle');
         document.querySelectorAll('#mobile-center-tabs .sub-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.mtab === tab));
-        document.getElementById('map-view').style.display = tab === 'map' ? 'flex' : 'none';
+        const mapViewEl = document.getElementById('map-view');
+        if (mapViewEl) {
+          mapViewEl.style.display = (tab === 'map' || tab === 'logs') ? 'flex' : 'none';
+          mapViewEl.classList.toggle('mobile-logs-only', tab === 'logs');
+          mapViewEl.classList.toggle('mobile-map-only', tab !== 'logs');
+        }
         document.getElementById('rogue-view').style.display = tab === 'rogue' ? 'flex' : 'none';
         document.getElementById('chronicle-view').style.display = tab === 'chronicle' ? 'flex' : 'none';
-        const viewEl = document.getElementById(tab === 'map' ? 'map-view' : (tab === 'rogue' ? 'rogue-view' : 'chronicle-view'));
+        const viewEl = document.getElementById((tab === 'map' || tab === 'logs') ? 'map-view' : (tab === 'rogue' ? 'rogue-view' : 'chronicle-view'));
         if (viewEl) {
           viewEl.classList.remove('anim-fade-in');
           void viewEl.offsetWidth;
@@ -2544,7 +2654,12 @@
         document.getElementById('tab-rogue-btn').textContent = `散修名录 (${s.rogueNpcs.length})`;
         document.getElementById('tab-chronicle-btn').textContent = `九州编年史 (${s.chronicles.length})`;
 
-        if (centerTab === 'map') { renderRegionTabs(); renderMapGrid(); renderTileDetail(); }
+        const mapViewEl = document.getElementById('map-view');
+        if (mapViewEl) {
+          mapViewEl.classList.toggle('mobile-logs-only', centerTab === 'logs');
+          mapViewEl.classList.toggle('mobile-map-only', centerTab !== 'logs');
+        }
+        if (centerTab === 'map' || centerTab === 'logs') { renderRegionTabs(); renderMapGrid(); renderTileDetail(); }
         else if (centerTab === 'rogue') renderRogueDirectory();
         else renderChronicles();
       }
@@ -2556,9 +2671,8 @@
         document.getElementById('region-tabs').innerHTML = regions.map(r => {
           const pct = Math.round((r.auraCurrent / Math.max(1, r.auraMax)) * 100);
           return `
-            <button class="region-tab-btn ${s.viewRegionId === r.id ? 'active' : ''}" onclick="GameUI.switchRegion('${r.id}')" title="${r.subtitle} · 当前天地灵气 ${r.auraCurrent}/${r.auraMax}">
-              ${s.player.regionId === r.id ? '<span style="color:var(--crimson-text); font-weight:700; margin-right:2px;">[身]</span>' : ''}${r.name}
-              <span class="muted-note">(${tierLabel[r.regionTier]}·灵气${pct}%${r.inDecline ? '·衰' : ''})</span>
+            <button class="region-tab-btn ${s.viewRegionId === r.id ? 'active' : ''}" onclick="GameUI.switchRegion('${r.id}')" title="${r.subtitle}（${tierLabel[r.regionTier]}）· 当前天地灵气 ${r.auraCurrent}/${r.auraMax}">
+              ${s.player.regionId === r.id ? '<span class="reg-here-dot" title="主角当前所在大洲"></span>' : ''}<span>${r.name}</span><span class="reg-pct">${pct}%${r.inDecline ? '·衰' : ''}</span>
             </button>
           `;
         }).join('');
@@ -2626,7 +2740,7 @@
               <div class="tile-top">
                 <span class="tile-badge">${TILE_ICONS[tile.type] || ''}<span>${badge}</span></span>
                 <div style="display:flex; align-items:center; gap:3px;">
-                  ${isPlayerHere ? '<span class="player-pin" title="主角当前所在">在此</span>' : ''}
+                  ${isPlayerHere ? '<span class="player-pin" title="主角当前所在"><span class="pin-full">在此</span><span class="pin-short">在</span></span>' : ''}
                   <span class="tile-npc-count">${npcHereCount}人</span>
                 </div>
               </div>
@@ -3728,6 +3842,15 @@
         pop.classList.toggle('open', willOpen);
       }
 
+      function openMobileAction(tabName) {
+        if (tabName) rightTab = tabName;
+        renderTileDetail(true);
+        mobileSheet = 'inspector';
+        const pop = document.getElementById('seclude-popover');
+        if (pop) pop.classList.remove('open');
+        renderMobileBars();
+      }
+
       function renderMobileBars() {
         const s = GameEngine.getState();
         if (!s || !s.player) return;
@@ -3737,8 +3860,8 @@
         const isMaxRealm = p.realmIndex === GameConfig.REALMS.length - 1 && isBottleneck;
         const pct = isBottleneck ? 100 : Math.min(100, Math.round((p.exp / maxExp) * 100));
         const power = GameEngine.calcCombatPower(p);
-        const curReg = GameEngine.getRegionConfig(p.regionId);
-        const curTile = GameEngine.getTile(p.regionId, p.tileIndex);
+        const curPojingCount = GameEngine.getPojingCount(p, p.realmIndex);
+        const breakRate = Math.round(GameEngine.getBreakthroughRate(p, curPojingCount > 0) * 100);
 
         const mpb = document.getElementById('mobile-player-bar');
         if (mpb) {
@@ -3746,7 +3869,6 @@
             <div class="mpb-row">
               <span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
                 <strong class="serif">${GameUtils.escapeHtml(p.name)}</strong> · ${GameUtils.formatRealm(p.realmIndex, p.subStage)}
-                <span class="muted-note">(${curReg ? curReg.name.slice(0,2) : ''}·${curTile ? curTile.name : ''})</span>
               </span>
               <span class="tabular-nums" style="flex-shrink:0;">战 <strong>${GameUtils.formatNumber(power)}</strong> · 灵石 <strong>${GameUtils.formatNumber(p.spiritStones)}</strong></span>
             </div>
@@ -3761,22 +3883,75 @@
           const sameRegion = p.regionId === s.viewRegionId;
           const localCnt = GameEngine.getNpcsAtLocation(s.viewRegionId, s.selectedTileIndex).length;
           const cost = sameRegion ? GameEngine.getTravelYears(p.tileIndex, s.selectedTileIndex, p.realmIndex, { regionId: s.viewRegionId }) : 0;
+          const homeSect = selTile.sectId ? GameEngine.getSect(selTile.sectId) : null;
+          const ownerSect = selTile.owner ? GameEngine.getSect(selTile.owner) : null;
+          const curPlayerTile = GameEngine.getTile(p.regionId, p.tileIndex);
+
+          const btns = [];
+          if (!sameTile) {
+            if (sameRegion) {
+              btns.push(`<button class="btn btn-primary" onclick="GameUI.onMoveToTile('${s.viewRegionId}', ${s.selectedTileIndex})" ${!p.alive ? 'disabled' : ''}>前往此处 (${cost}年)</button>`);
+            } else if (curPlayerTile && curPlayerTile.type === 'teleport') {
+              btns.push(`<button class="btn btn-primary" onclick="GameUI.onTeleport('${s.viewRegionId}')" ${!p.alive ? 'disabled' : ''}>传送至该洲</button>`);
+            } else {
+              btns.push(`<button class="btn btn-jade" onclick="GameUI.focusPlayerTile()">回到所在之地</button>`);
+            }
+            if (selTile.type === 'sect' && homeSect) {
+              btns.push(`<button class="btn" onclick="GameUI.openMobileAction('sect')">查看宗门</button>`);
+            } else if (selTile.type !== 'wild') {
+              btns.push(`<button class="btn" onclick="GameUI.openMobileAction('facility')">地界设施</button>`);
+            }
+            btns.push(`<button class="btn" onclick="GameUI.openMobileAction('tile')">在场修士 (${localCnt})</button>`);
+            if (sameRegion && !isBottleneck) {
+              btns.push(`<button class="btn" onclick="GameUI.openBagModal()">储物袋 (${p.bag.length})</button>`);
+            }
+          } else {
+            if (selTile.type === 'market') {
+              btns.push(`<button class="btn btn-primary" onclick="GameUI.openMobileAction('facility')">进坊市买丹/购宝</button>`);
+            } else if (selTile.type === 'secret') {
+              btns.push(`<button class="btn btn-primary" onclick="GameUI.onEnterSecretRealm()" ${!p.alive ? 'disabled' : ''}>入秘境探幽</button>`);
+            } else if (selTile.type === 'sect') {
+              btns.push(`<button class="btn btn-primary" onclick="GameUI.openMobileAction('sect')">${homeSect && p.sectId === homeSect.id ? '宗门务 / 藏经阁' : '查看宗门 / 拜入'}</button>`);
+            } else if (selTile.type === 'tianji') {
+              btns.push(`<button class="btn btn-primary" onclick="GameUI.openMobileAction('facility')">打探情报 / 接悬赏</button>`);
+            } else if (selTile.type === 'teleport') {
+              btns.push(`<button class="btn btn-primary" onclick="GameUI.openMobileAction('facility')">启阵跨洲传送</button>`);
+            } else {
+              btns.push(`<button class="btn btn-primary" onclick="GameUI.onExploreWilderness('${s.viewRegionId}', ${s.selectedTileIndex})" ${!p.alive ? 'disabled' : ''}>在此游历寻缘</button>`);
+            }
+
+            if (isBottleneck) {
+              btns.push(`<button class="btn btn-highlight-realm" onclick="GameUI.onNaturalBreakthrough()" ${!p.alive ? 'disabled' : ''}>${isMaxRealm ? '渡劫飞升' : `冲关破境 (${breakRate}%)`}</button>`);
+            } else {
+              btns.push(`<button class="btn btn-jade" onclick="GameUI.onPassOneYear()" ${!p.alive ? 'disabled' : ''}>过 1 年修炼</button>`);
+            }
+            btns.push(`<button class="btn" onclick="GameUI.openMobileAction('tile')">在场修士 (${localCnt})</button>`);
+            if (ownerSect && selTile.type !== 'sect') {
+              btns.push(`<button class="btn" onclick="GameUI.openMobileAction('sect')">领主·${GameUtils.escapeHtml(ownerSect.name.slice(0, 4))}</button>`);
+            } else if (selTile.type === 'vein') {
+              btns.push(`<button class="btn" onclick="GameUI.openMobileAction('facility')">地脉设施</button>`);
+            } else {
+              btns.push(`<button class="btn" onclick="GameUI.openBagModal()">储物袋 (${p.bag.length})</button>`);
+            }
+          }
+
+          const typeSub = sameTile
+            ? '主角当前在此 · 可直接择一而行'
+            : (sameRegion ? `距此 ${cost} 年脚程` : '隔洲之地 · 需跨洲传送');
           mts.innerHTML = `
-            <div style="min-width:0; flex:1;">
-              <div class="mts-title">${GameUtils.escapeHtml(selTile.name)}</div>
-              <div class="mts-sub">${sameTile ? '主角当前在此' : (sameRegion ? `距此 ${cost} 年脚程` : '需经古传送阵跨洲')} · 在场 ${localCnt} 人</div>
+            <div class="mts-head">
+              <div style="min-width:0;">
+                <div class="mts-title">${GameUtils.escapeHtml(selTile.name)}</div>
+                <div class="mts-sub">${typeSub} · 在场 ${localCnt} 人</div>
+              </div>
+              <button class="btn btn-sm" onclick="GameUI.openMobileAction('${selTile.type === 'sect' ? 'sect' : 'tile'}')">全部详录</button>
             </div>
-            <div style="display:flex; gap:6px; flex-shrink:0;">
-              ${!sameTile && sameRegion ? `<button class="btn btn-sm btn-primary" onclick="GameUI.onMoveToTile('${s.viewRegionId}', ${s.selectedTileIndex})" ${!p.alive ? 'disabled' : ''}>前往(${cost}年)</button>` : ''}
-              <button class="btn btn-sm" onclick="GameUI.toggleMobileSheet('inspector')">详录/行事</button>
-            </div>
+            <div class="mts-actions">${btns.slice(0, 4).join('')}</div>
           `;
         }
 
         const pop = document.getElementById('seclude-popover');
         if (pop) {
-          const curPojingCount = GameEngine.getPojingCount(p, p.realmIndex);
-          const breakRate = Math.round(GameEngine.getBreakthroughRate(p, curPojingCount > 0) * 100);
           pop.innerHTML = `
             <button class="btn btn-sm" onclick="GameUI.closeMobileSheets(); GameUI.onSeclude(10)" ${!p.alive ? 'disabled' : ''}>闭关 10 年</button>
             <button class="btn btn-sm" onclick="GameUI.closeMobileSheets(); GameUI.onSeclude(50)" ${!p.alive ? 'disabled' : ''}>闭关 50 年</button>
@@ -5710,6 +5885,7 @@
 
       function boot() {
         initTheme();
+        initFontScale();
         document.addEventListener('keydown', (e) => {
           if (e.key !== 'Escape') return;
           const openModals = Array.from(document.querySelectorAll('.modal-backdrop.open'));
@@ -5742,7 +5918,7 @@
         onChooseAmbush, onChooseDraft, onChooseTournament, onChooseTournamentHost, onChooseBounty, onChooseTribulation,
         onChooseSectUltimatum, onChooseProactiveMaster, onChooseProactiveApprentice, onChooseNpcVisit,
         showGameOverModal, openHeirSelectionModal, onConfirmHeir, handleStepOutcome,
-        toggleMobileSheet, closeMobileSheets, toggleSecludePop, onExportSave, onTriggerImport, handleImportFile, renderAll
+        toggleMobileSheet, closeMobileSheets, toggleSecludePop, openMobileAction, cycleFontScale, onExportSave, onTriggerImport, handleImportFile, renderAll
       };
     })();
 
