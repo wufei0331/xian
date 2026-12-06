@@ -184,9 +184,12 @@ window.GameEngine = (() => {
       sect.vault = defaultSectVault(sect.tier || 1, false);
     }
     const vp = sect.vault.pills;
-    for (const k of ['pojing_low', 'pojing_mid', 'pojing_high', 'pojing_supreme', 'wenmai', 'xisui']) {
+    const allowedPills = ['pojing_low', 'pojing_mid', 'pojing_high', 'pojing_supreme', 'wenmai', 'xisui'];
+    for (const k of allowedPills) {
       if (vp[k] === undefined) vp[k] = 0;
     }
+    delete vp.juling;
+    delete vp.liaoshang;
     if (!Array.isArray(sect.vault.items)) sect.vault.items = [];
     return sect.vault;
   }
@@ -258,7 +261,7 @@ window.GameEngine = (() => {
       return { ok: false, msg: '【洗髓灵液 / 补天丹】乃天地孕育之逆天奇珍，严禁以灵石凭空采买！' };
     }
     const allowed = ['pojing_low', 'pojing_mid', 'pojing_high', 'pojing_supreme', 'wenmai'];
-    if (!allowed.includes(pillKey)) return { ok: false, msg: '该丹药不可通过宝库采购补充。' };
+    if (!allowed.includes(pillKey)) return { ok: false, msg: '该丹药为坊市常供浮动品，不在宗门固定丹库之列。' };
     const v = ensureSectVault(sect);
     const cap = getSectVaultPillCap(sect);
     const cur = v.pills[pillKey] || 0;
@@ -277,6 +280,43 @@ window.GameEngine = (() => {
     addLog(state.year, 'sect', `【宝库补货】${sect.name}掌门${p.name}耗费 ${GameUtils.formatNumber(totalCost)} 底蕴，采购【${GameConfig.PILLS[pillKey].name}】×${actualCount} 入库（现存 ${v.pills[pillKey]}/${cap}）。`);
     saveToStorage();
     return { ok: true, msg: `成功动用 <b>${GameUtils.formatNumber(totalCost)} 底蕴</b>采买 <b>${GameConfig.PILLS[pillKey].name} ×${actualCount}</b> 入库（现存 ${v.pills[pillKey]} / ${cap}）！` };
+  }
+
+  function injectPersonalStonesToSect(amount) {
+    const p = state.player;
+    if (!p.alive || !p.sectId || p.role !== '掌门') {
+      return { ok: false, msg: '仅本宗掌门可将私库灵石注资入宗门国库！' };
+    }
+    const sect = getSect(p.sectId);
+    if (!sect || !sect.alive) return { ok: false, msg: '宗门不存在。' };
+    const amt = Math.floor(Number(amount) || 0);
+    if (amt <= 0) return { ok: false, msg: '注资灵石数额须大于 0！' };
+    if (p.spiritStones < amt) {
+      return { ok: false, msg: `随身灵石不足（欲注资 ${GameUtils.formatNumber(amt)}，当前仅 ${GameUtils.formatNumber(p.spiritStones)}）！` };
+    }
+    p.spiritStones -= amt;
+    sect.treasury = Math.min(50000000, sect.treasury + amt);
+    addLog(state.year, 'sect', `【掌门注资】${sect.name}掌门${p.name}自掏腰包将 ${GameUtils.formatNumber(amt)} 灵石直接充入宗门国库！`);
+    saveToStorage();
+    return { ok: true, msg: `已将个人灵石 <b>${GameUtils.formatNumber(amt)} 枚</b>无偿注资进入【${sect.name}】国库（现国库 ${GameUtils.formatNumber(sect.treasury)}）！` };
+  }
+
+  function toggleSectAutoRestock() {
+    const p = state.player;
+    if (!p.alive || !p.sectId || p.role !== '掌门') {
+      return { ok: false, msg: '仅本宗掌门可调整宝库自动采购开关！' };
+    }
+    const sect = getSect(p.sectId);
+    if (!sect || !sect.alive) return { ok: false, msg: '宗门不存在。' };
+    sect.autoRestockVault = !Boolean(sect.autoRestockVault);
+    saveToStorage();
+    return {
+      ok: true,
+      enabled: sect.autoRestockVault,
+      msg: sect.autoRestockVault
+        ? '已开启【贮宝堂自动采购】：每年净盈余高于安全线时自动按需补丹购宝。'
+        : '已关闭【贮宝堂自动采购】：国库盈余将完整留存用于升阶圣地与修筑大阵（推荐）。'
+    };
   }
 
   function setSectRecruitPolicy(sectId, policy) {
@@ -475,13 +515,33 @@ window.GameEngine = (() => {
     return path;
   }
 
-  function getTravelYears(fromIdx, toIdx, realmIndex) {
+  function getTravelYears(fromIdx, toIdx, realmIndex, options = {}) {
     const d = getManhattanDistance(fromIdx, toIdx);
     if (d === 0) return 0;
-    if (realmIndex === 0) return Math.ceil(d / 2);
-    if (realmIndex === 1 || realmIndex === 2) return Math.ceil(d / 4);
-    if (realmIndex === 3 || realmIndex === 4) return d <= 4 ? 0 : 1;
-    return 0;
+    const rates = [6, 4, 2, 1, 0.5, 0.34, 0.25, 0.15];
+    const rate = rates[GameUtils.clamp(realmIndex || 0, 0, rates.length - 1)];
+
+    const regId = options.regionId || (state && state.player ? state.player.regionId : '');
+    const isCaravan = Boolean(options.isCaravan || (state && state.player && Array.isArray(state.player.activeMissions) &&
+      state.player.activeMissions.some(m => m.status === '进行中' && m.hasCaravanShuttle && m.targetRegionId === regId && m.targetTileIndex === toIdx)));
+    if (isCaravan) return Math.max(1, d);
+
+    let friendly = Boolean(options.friendly);
+    if (!friendly && state && state.player && state.player.sectId) {
+      const pSectId = state.player.sectId;
+      const pathTiles = [fromIdx, ...buildManhattanPath(fromIdx, toIdx)];
+      friendly = pathTiles.every(idx => {
+        const t = getTile(regId, idx);
+        if (!t || !t.owner) return false;
+        return t.owner === pSectId || isVassalOrSuzerain(pSectId, t.owner) || getSectRelation(pSectId, t.owner) === '同盟';
+      });
+    }
+
+    if (friendly && (realmIndex || 0) === 0 && d === 1) return 2;
+    const raw = d * rate * (friendly ? 0.5 : 1.0);
+    let years = (realmIndex || 0) <= 3 ? Math.max(1, Math.round(raw)) : Math.floor(raw);
+    if (d >= 3 && years < 1) years = 1;
+    return years;
   }
 
   function isSameLocation(a, b) { return a.regionId === b.regionId && a.tileIndex === b.tileIndex; }
@@ -922,7 +982,66 @@ window.GameEngine = (() => {
     sect.arrayShattered = false;
     addLog(state.year, 'sect', `【大阵升阶】${sect.name}耗费 ${GameUtils.formatNumber(cost)} 底蕴，护山大阵晋升至 <b>Lv.${sect.arrayLevel}</b>${wasShattered ? '（同步重塑阵基）' : ''}！`);
     saveToStorage();
-    return { ok: true, msg: `护山大阵成功升至 <b>Lv.${sect.arrayLevel}/10</b>（守城战力 ${Math.round((1.20 + (sect.arrayLevel - 1) * 0.04) * 100)}%，全宗修速 +${(sect.arrayLevel - 1) * 2}%）！` };
+    return { ok: true, msg: `护山大阵成功升至 <b>Lv.${sect.arrayLevel}/10</b>（守城战力 ${Math.round((1.15 + 0.06 * sect.arrayLevel) * 100)}%，全宗修速 +${(sect.arrayLevel - 1) * 2}%）！` };
+  }
+
+  function getTileArrayUpgradeInfo(regionId, tileIndex) {
+    const tile = getTile(regionId, tileIndex);
+    const rCfg = getRegionConfig(regionId);
+    if (!tile || !rCfg) return { canUpgrade: false, reason: '地块无效', cost: 0, curLevel: 0, maxLevel: 0 };
+    const rTier = rCfg.regionTier || 1;
+    const lv = Math.max(0, tile.arrayLevel || 0);
+    if (tile.type === 'sect') {
+      const sect = getSect(tile.sectId);
+      const sLv = sect ? Math.max(1, sect.arrayLevel || 1) : 1;
+      return { canUpgrade: sLv < 10, isSectHome: true, curLevel: sLv, maxLevel: 10, label: sect && sect.arrayShattered ? '山门大阵(已碎)' : `山门大阵 Lv.${sLv}`, cost: sect ? getArrayUpgradeCost(sect) : 0 };
+    }
+    if (tile.type === 'vein') {
+      if (lv >= 5) return { canUpgrade: false, reason: '灵脉守御大阵已达 5 级上限', curLevel: lv, maxLevel: 5, label: '灵脉守御阵 Lv.5', cost: 0 };
+      const cost = Math.round(2500 * Math.pow(1.8, lv) * rTier);
+      return { canUpgrade: true, curLevel: lv, maxLevel: 5, label: lv > 0 ? `灵脉守御阵 Lv.${lv}` : '尚未布阵', nextLabel: `灵脉守御阵 Lv.${lv + 1}`, cost };
+    }
+    if (tile.type === 'wild') {
+      if (lv >= 1) return { canUpgrade: false, reason: '荒野警戒哨塔已达上限（1级）', curLevel: lv, maxLevel: 1, label: '警戒哨塔 Lv.1', cost: 0 };
+      const cost = Math.round(1500 * rTier);
+      return { canUpgrade: true, curLevel: 0, maxLevel: 1, label: '无防御工事', nextLabel: '警戒哨塔 Lv.1', cost };
+    }
+    return { canUpgrade: false, reason: '仅可对已占领的灵脉或荒野修筑守御阵/哨塔', curLevel: 0, maxLevel: 0, cost: 0 };
+  }
+
+  function upgradeTileArray(regionId, tileIndex) {
+    const p = state.player;
+    if (!p.alive || !p.sectId || p.role !== '掌门') {
+      return { ok: false, msg: '仅本宗掌门可耗费国库底蕴修筑或升级领地法阵！' };
+    }
+    const sect = getSect(p.sectId);
+    if (!sect || !sect.alive) return { ok: false, msg: '宗门不存在。' };
+    const tile = getTile(regionId, tileIndex);
+    if (!tile || tile.owner !== sect.id) return { ok: false, msg: '仅可对本宗占领领地修筑法阵！' };
+    if (tile.type === 'sect') return upgradeSectArray(sect.id, false);
+    const info = getTileArrayUpgradeInfo(regionId, tileIndex);
+    if (!info.canUpgrade) return { ok: false, msg: info.reason };
+    if (sect.treasury < info.cost) {
+      return { ok: false, msg: `宗门底蕴不足（修筑【${info.nextLabel}】需 ${GameUtils.formatNumber(info.cost)} 灵石，当前 ${GameUtils.formatNumber(sect.treasury)}）！` };
+    }
+    sect.treasury -= info.cost;
+    tile.arrayLevel = info.curLevel + 1;
+    const mult = 1.15 + 0.06 * tile.arrayLevel;
+    addLog(state.year, 'sect', `【领地布阵】${sect.name}耗费 ${GameUtils.formatNumber(info.cost)} 底蕴，在${getRegionConfig(regionId).name}·【${tile.name}】建成【${info.nextLabel}】（守城战力 ×${mult.toFixed(2)}）！`);
+    saveToStorage();
+    return { ok: true, msg: `耗费 <b>${GameUtils.formatNumber(info.cost)} 底蕴</b>建成 <b>${info.nextLabel}</b>（当前守御倍率 ×${mult.toFixed(2)}）！` };
+  }
+
+  function getTileArrayMultiplier(tile, sect = null) {
+    if (!tile) return 1.0;
+    if (tile.type === 'sect') {
+      const s = sect || (tile.sectId ? getSect(tile.sectId) : null);
+      if (!s || s.arrayShattered) return 1.0;
+      const lv = Math.max(1, s.arrayLevel || 1);
+      return Number((1.15 + 0.06 * lv).toFixed(2));
+    }
+    const tLv = Math.max(0, tile.arrayLevel || 0);
+    return tLv > 0 ? Number((1.15 + 0.06 * tLv).toFixed(2)) : 1.0;
   }
 
   function getTileVeinUpgradeInfo(regionId, tileIndex) {
@@ -1011,7 +1130,7 @@ window.GameEngine = (() => {
 
   function getSectEconomyBreakdown(sectId) {
     const sect = getSect(sectId);
-    if (!sect) return { gross: 0, fixedMaintenance: 0, arrayUpkeep: 0, hallUpkeep: 0, highRealmStipend: 0, adminUpkeep: 0, distributable: 0, isAusterity: false, fiscalDeficit: false, actualPerDisciple: 0, saintDividend: 0, totalDiscipleSub: 0, netOutput: 0, leaderDividend: 0, elderDividendEach: 0, grandElderDividendEach: 0, totalElderPaid: 0, treasuryKeep: 0, netTreasuryDelta: 0, grandElderCap: 1, elderCap: 3, grandElderCount: 0, elderCount: 0, coreGuestCount: 0, terr: { totalTiles: 0, sectTileCount: 0, wildCount: 0, veinCount: 0, tierMult: 1, capBonus: 0, cultBonus: 0, salaryBonus: 0, treasuryYield: 0 } };
+    if (!sect) return { gross: 0, fixedMaintenance: 0, arrayUpkeep: 0, hallUpkeep: 0, highRealmStipend: 0, adminUpkeep: 0, distributable: 0, isAusterity: false, fiscalDeficit: false, actualPerDisciple: 0, saintDividend: 0, totalDiscipleSub: 0, netOutput: 0, highTierPool: 0, leaderDividend: 0, elderDividendEach: 0, grandElderDividendEach: 0, refGrandElderShare: 0, refLeaderShare: 0, refElderShare: 0, memberDividends: {}, totalElderPaid: 0, totalHighPaid: 0, treasuryKeep: 0, netTreasuryDelta: 0, grandElderCap: 0, elderCap: 0, grandElderCount: 0, elderCount: 0, coreGuestCount: 0, terr: { totalTiles: 0, sectTileCount: 0, wildCount: 0, veinCount: 0, tierMult: 1, capBonus: 0, cultBonus: 0, salaryBonus: 0, treasuryYield: 0 } };
     const terr = getSectTerritoryBonuses(sectId);
     const members = getSectMembers(sectId, true).filter(m => !m.isSecludedAncestor);
     const disciples = members.filter(m => m.role === '弟子');
@@ -1020,19 +1139,21 @@ window.GameEngine = (() => {
     const grandElders = members.filter(m => m.role === '太上长老');
     const seatCaps = getSectSeatCaps(sect.tier || 1);
 
+    const sectReg = getRegionConfig(sect.regionId);
+    const regCostScale = !sectReg ? 1.0 : (sectReg.regionTier === 3 ? 1.0 : (sectReg.regionTier === 2 ? 0.55 : 0.25));
+
     const gross = terr.treasuryYield;
     const arrayLv = Math.max(1, sect.arrayLevel || 1);
-    const arrayUpkeep = Math.round((sect.tier === 3 ? 5200 : (sect.tier === 2 ? 550 : 100)) * (1 + (arrayLv - 1) * 0.12));
+    const arrayUpkeep = Math.round((sect.tier === 3 ? 5200 : (sect.tier === 2 ? 550 : 100)) * (1 + (arrayLv - 1) * 0.12) * regCostScale);
     const halls = ensureSectHalls(sect.halls);
     const hallLevelSum = halls.xuncha.level + halls.zhubao.level + halls.waiwu.level + halls.yanwu.level;
-    const hallUpkeep = Math.round(hallLevelSum * (sect.tier === 3 ? 450 : (sect.tier === 2 ? 50 : 10)));
+    const hallUpkeep = Math.round(hallLevelSum * (sect.tier === 3 ? 450 : (sect.tier === 2 ? 50 : 10)) * regCostScale);
     let highRealmStipend = 0;
     for (const m of members) {
       if (m.realmIndex >= 3) highRealmStipend += (m.realmIndex - 2) * 30 * (sect.tier === 3 ? 8 : sect.tier);
     }
     const adminUpkeep = Math.round(gross * 0.32);
     let fixedMaintenance = arrayUpkeep + hallUpkeep + highRealmStipend + adminUpkeep;
-    const sectReg = getRegionConfig(sect.regionId);
     if (sectReg && sectReg.inDecline) {
       fixedMaintenance = Math.round(fixedMaintenance * 0.65);
     }
@@ -1043,14 +1164,71 @@ window.GameEngine = (() => {
     const isAusterity = Boolean(sect.annihilationWarWith || sect.arrayShattered || sect.treasury < safeLine);
     const austerityMult = isAusterity ? 0.70 : 1.0;
 
-    const leaderDividend = Math.round(distributable * 0.20 * austerityMult);
-    const elderPool = Math.round(distributable * 0.32 * austerityMult);
-    const elderShares = elders.length + grandElders.length * 1.5;
-    const elderDividendEach = elderShares > 0 ? Math.round(elderPool / elderShares) : 0;
-    const grandElderDividendEach = elderShares > 0 ? Math.round(elderDividendEach * 1.5) : 0;
-    const totalElderPaid = elderShares > 0
-      ? Math.min(Math.max(0, distributable - leaderDividend), elders.length * elderDividendEach + grandElders.length * grandElderDividendEach)
-      : 0;
+    // 52% 统一高层供奉池：W(m) = priceMult(m.realmIndex) × roleMult(太上=1.35, 掌门=1.20, 长老=1.00)
+    const highTierPool = Math.round(distributable * 0.52 * austerityMult);
+    const roleMultMap = { '太上长老': 1.35, '掌门': 1.20, '长老': 1.00 };
+    const highMembers = members.filter(m => m.role === '太上长老' || m.role === '掌门' || m.role === '长老');
+    const memberDividends = {};
+    let totalHighPaid = 0;
+
+    if (highMembers.length > 0 && highTierPool > 0) {
+      const weights = {};
+      let sumW = 0;
+      for (const m of highMembers) {
+        const pm = (GameConfig.REALMS[m.realmIndex] && GameConfig.REALMS[m.realmIndex].priceMult) || 1;
+        const w = pm * (roleMultMap[m.role] || 1.0);
+        weights[m.id] = w;
+        sumW += w;
+      }
+      if (highMembers.length === 1) {
+        memberDividends[highMembers[0].id] = highTierPool;
+      } else {
+        const singleCap = Math.round(highTierPool * 0.60);
+        const capped = new Set();
+        let remPool = highTierPool;
+        for (let pass = 0; pass < 3; pass++) {
+          let remW = 0;
+          for (const m of highMembers) { if (!capped.has(m.id)) remW += weights[m.id]; }
+          if (remW <= 0) break;
+          let newlyCapped = false;
+          for (const m of highMembers) {
+            if (capped.has(m.id)) continue;
+            const share = Math.round(remPool * (weights[m.id] / remW));
+            if (share > singleCap) {
+              memberDividends[m.id] = singleCap;
+              capped.add(m.id);
+              remPool = Math.max(0, remPool - singleCap);
+              newlyCapped = true;
+            }
+          }
+          if (!newlyCapped) {
+            for (const m of highMembers) {
+              if (!capped.has(m.id)) memberDividends[m.id] = Math.round(remPool * (weights[m.id] / remW));
+            }
+            break;
+          }
+        }
+      }
+      totalHighPaid = Math.min(distributable, Object.values(memberDividends).reduce((a, b) => a + b, 0));
+    }
+
+    const leaderObj = highMembers.find(m => m.role === '掌门');
+    const leaderDividend = leaderObj ? (memberDividends[leaderObj.id] || 0) : 0;
+    const grandSums = grandElders.reduce((acc, m) => acc + (memberDividends[m.id] || 0), 0);
+    const elderSums = elders.reduce((acc, m) => acc + (memberDividends[m.id] || 0), 0);
+    const totalElderPaid = grandSums + elderSums;
+    const grandElderDividendEach = grandElders.length > 0 ? Math.round(grandSums / grandElders.length) : 0;
+    const elderDividendEach = elders.length > 0 ? Math.round(elderSums / elders.length) : 0;
+
+    // 同境界三档参考（用于UI显示供奉倾斜比）
+    const totalHighW = highMembers.reduce((acc, m) => {
+      const pm = (GameConfig.REALMS[m.realmIndex] && GameConfig.REALMS[m.realmIndex].priceMult) || 1;
+      return acc + pm * (roleMultMap[m.role] || 1.0);
+    }, 0) || 1;
+    const repPM = (GameConfig.REALMS[(leaderObj || members[0] || { realmIndex: sect.tier + 1 }).realmIndex] || { priceMult: 1 }).priceMult;
+    const refGrandElderShare = grandElders.length > 0 ? grandElderDividendEach : Math.round(highTierPool * (repPM * 1.35 / Math.max(totalHighW, repPM * 3.55)));
+    const refLeaderShare = leaderObj ? leaderDividend : Math.round(highTierPool * (repPM * 1.20 / Math.max(totalHighW, repPM * 3.55)));
+    const refElderShare = elders.length > 0 ? elderDividendEach : Math.round(highTierPool * (repPM * 1.00 / Math.max(totalHighW, repPM * 3.55)));
 
     const tierScale = sect.tier === 3 ? 30 : (sect.tier === 2 ? 6 : 1);
     const perDiscipleCap = Math.round(20 * tierScale * (sect.salaryMult || 1) * (1 + terr.salaryBonus));
@@ -1058,22 +1236,23 @@ window.GameEngine = (() => {
     const discipleSlots = disciples.length + coreGuests.length + saintBonusSlots;
     const maxDisciplePool = Math.round(distributable * 0.20);
     const totalDiscipleSub = discipleSlots > 0
-      ? Math.min(Math.max(0, distributable - leaderDividend - totalElderPaid), maxDisciplePool, discipleSlots * perDiscipleCap)
+      ? Math.min(Math.max(0, distributable - totalHighPaid), maxDisciplePool, discipleSlots * perDiscipleCap)
       : 0;
     const actualPerDisciple = discipleSlots > 0 ? Math.floor(totalDiscipleSub / discipleSlots) : perDiscipleCap;
     const fiscalDeficit = rawAfterFixed <= 0 || (sect.treasury <= 0 && rawAfterFixed < perDiscipleCap);
 
     const netTreasuryDelta = rawAfterFixed < 0
       ? rawAfterFixed
-      : Math.max(0, distributable - leaderDividend - totalElderPaid - totalDiscipleSub);
+      : Math.max(0, distributable - totalHighPaid - totalDiscipleSub);
     const treasuryKeep = Math.max(0, netTreasuryDelta);
 
     return {
       gross, fixedMaintenance, arrayUpkeep, hallUpkeep, highRealmStipend, adminUpkeep,
       distributable, isAusterity, fiscalDeficit,
       actualPerDisciple, saintDividend: actualPerDisciple * 2, totalDiscipleSub,
-      netOutput: distributable, leaderDividend, elderDividendEach, grandElderDividendEach,
-      totalElderPaid, treasuryKeep, netTreasuryDelta,
+      netOutput: distributable, highTierPool, leaderDividend, elderDividendEach, grandElderDividendEach,
+      refGrandElderShare, refLeaderShare, refElderShare, memberDividends,
+      totalElderPaid, totalHighPaid, treasuryKeep, netTreasuryDelta,
       grandElderCap: seatCaps.grandElder, elderCap: seatCaps.elder,
       grandElderCount: grandElders.length, elderCount: elders.length, coreGuestCount: coreGuests.length,
       terr
@@ -1301,7 +1480,8 @@ window.GameEngine = (() => {
       else fabaoBonus = (entity.injuredYears || 0) > 0 ? 0 : (entity.fabao.combatBonus * 0.80 + fbMatchBonus);
     }
     const injuryMult = (entity.injuredYears || 0) > 0 ? 0.5 : 1.0;
-    return Math.max(1, Math.round(basePower * (1 + gongfaBonus + fabaoBonus) * injuryMult));
+    const exclMult = (entity.realmExclusionYears || 0) > 0 ? 0.90 : 1.0;
+    return Math.max(1, Math.round(basePower * (1 + gongfaBonus + fabaoBonus) * injuryMult * exclMult));
   }
 
   function getBreakthroughGateCheck(player = state && state.player) {
@@ -1484,7 +1664,8 @@ window.GameEngine = (() => {
       physique: Number(GameUtils.randFloat(0.85, 1.20).toFixed(2)),
       morality, loyalty,
       status: isSecludedAncestor ? '闭死关' : '正常',
-      realmTimer: 0, injuredYears: 0, daoInjury: 0, breakPity: 0,
+      realmTimer: 0, seclusionTimer: 0, injuredYears: 0, daoInjury: 0, breakPity: 0,
+      retiredFromLeader: false,
       spiritStones: Math.round(80 * realm.priceMult),
       sectContribution: 0,
       pojingCount: 0,
@@ -1537,8 +1718,11 @@ window.GameEngine = (() => {
       affinity: 0, blacklisted: false, pursuitCooldown: 0, intelUnlocked: false,
       arrayLevel: 1,
       arrayShattered: false, alive: true, fiscalDeficit: false,
+      autoRestockVault: false,
       saintChildId: null, saintCooldown: 0, annihilationWarWith: null,
       suzerainId: null,
+      underAttackSinceYear: 0,
+      lastLevyYear: -30,
       recruitPolicy: defaultRecruitPolicy(regionCfg.sectTier),
       vault: defaultSectVault(regionCfg.sectTier, true),
       halls: defaultSectHalls()
@@ -1701,7 +1885,8 @@ window.GameEngine = (() => {
         combatInsight: 25,
         sectId: null, role: '散修', status: '正常',
         injuredYears: 0, daoInjury: 0, breakPity: 0, lowStoneSlowdown: false, kills: 0,
-        bounty: 0, bountyDeterrence: 0, sectContribution: 0, suixiShards: 0,
+        bounty: 0, bountyDeterrence: 0, deterrence: 0, realmExclusionYears: 0, retiredFromLeader: false,
+        sectContribution: 0, suixiShards: 0,
         daoMarks: 0, julingUsedInSub: false, donateStoneCountYear: 0, nextTribulationYear: 0,
         pills: { pojing_low: 0, pojing_mid: 0, pojing_high: 0, pojing_supreme: 0, wenmai: 0, xisui: 0 },
         secretFatigue: 0, lastWenmaiYear: -10, craftThisYear: false, caveRental: null,
@@ -1819,10 +2004,10 @@ window.GameEngine = (() => {
         p.expeditionId = null;
       }
     }
-    if (regionId !== p.regionId) return { ok: false, msg: '跨大洲需前往【跨洲传送阵】花费 150 灵石传送！' };
+    if (regionId !== p.regionId) return { ok: false, msg: '跨大洲需前往【跨洲传送阵】经传送大阵或跨界商船渡海前往！' };
     if (targetTileIndex < 0 || targetTileIndex >= 25) return { ok: false, msg: '无效地块坐标。' };
 
-    const years = getTravelYears(p.tileIndex, targetTileIndex, p.realmIndex);
+    const years = getTravelYears(p.tileIndex, targetTileIndex, p.realmIndex, { regionId });
     if (years === 0) {
       p.tileIndex = targetTileIndex;
       syncCompanionsToPlayer();
@@ -1834,12 +2019,13 @@ window.GameEngine = (() => {
     const path = buildManhattanPath(p.tileIndex, targetTileIndex);
     let stepCursor = 0;
     let elapsed = 0;
+    const prevTileBeforeStep = p.tileIndex;
 
     for (let y = 0; y < years; y++) {
-      // 每年先沿曼哈顿路径前进对应步数，防止中途遇袭回原点
       const remYears = years - y;
       const remSteps = path.length - stepCursor;
       const stepsThisYear = Math.ceil(remSteps / remYears);
+      const lastSafeTile = p.tileIndex;
       if (stepsThisYear > 0 && stepCursor < path.length) {
         stepCursor = Math.min(path.length, stepCursor + stepsThisYear);
         p.tileIndex = path[stepCursor - 1];
@@ -1847,39 +2033,102 @@ window.GameEngine = (() => {
         state.viewRegionId = regionId;
         state.selectedTileIndex = p.tileIndex;
 
-        // 个人旅行领土封锁判定：经过拉黑敌宗领地时有 60% 概率由本洲在世守军拦截（无可用在世守军则直接放行）
+        // 敌对领地分级拦截（优先同阶/高1阶45%拦截；仅高>=2阶大能时：闭关0% / 清醒65%放行 25%威压驱离 10%遣弟子）
         const stepTile = getTile(regionId, p.tileIndex);
         if (stepTile && stepTile.owner && stepTile.owner !== p.sectId) {
           const borderSect = getSect(stepTile.owner);
-          if (borderSect && borderSect.alive && (borderSect.affinity < -30 || borderSect.blacklisted) && Math.random() < 0.60) {
-            const localGuards = state.npcs.filter(n => n.sectId === borderSect.id && n.regionId === regionId && !n.isSecludedAncestor && n.status !== '秘境中' && (n.injuredYears || 0) === 0);
-            if (localGuards.length > 0) {
-              const onTileGuards = localGuards.filter(n => n.tileIndex === p.tileIndex);
-              const pickPool = onTileGuards.length > 0 ? onTileGuards : localGuards;
-              const guard = pickPool.slice().sort((a, b) => Math.abs(a.realmIndex - p.realmIndex) - Math.abs(b.realmIndex - p.realmIndex))[0];
-              guard.tileIndex = p.tileIndex;
-              rebuildSpatialIndex();
-              const battleRes = resolveDuel(guard, p, true);
-              if (battleRes.outcomeType === 'killed' && battleRes.winner.id === 'player') {
-                battleRes.lootInfo = handleNpcKilledByPlayer(guard);
-              } else if (battleRes.outcomeType === 'player_dead') {
-                p.alive = false;
-                p.deathReason = p.deathReason || `强闯${borderSect.name}领地【${stepTile.name}】，遭边防修士${guard.name}拦截格杀`;
-                if (state.lastDeathReport) state.lastDeathReport.reason = p.deathReason;
-                inscribeHallOfFame(p);
-              } else {
-                guard.tileIndex = borderSect.homeTileIndex;
+          if (borderSect && borderSect.alive && (borderSect.affinity < -30 || borderSect.blacklisted)) {
+            const tileGuards = getNpcsAtLocation(regionId, p.tileIndex).filter(n => n.sectId === borderSect.id && (n.injuredYears || 0) === 0);
+            const regionGuards = tileGuards.length > 0 ? tileGuards : state.npcs.filter(n => n.sectId === borderSect.id && n.regionId === regionId && (n.injuredYears || 0) === 0);
+            const awakePeerGuards = regionGuards.filter(n => !n.isSecludedAncestor && n.status !== '闭关中' && n.status !== '秘境中' && n.realmIndex <= p.realmIndex + 1);
+            if (awakePeerGuards.length > 0) {
+              if (Math.random() < 0.45) {
+                const guard = awakePeerGuards.slice().sort((a, b) => Math.abs(a.realmIndex - p.realmIndex) - Math.abs(b.realmIndex - p.realmIndex))[0];
+                guard.tileIndex = p.tileIndex;
                 rebuildSpatialIndex();
+                const battleRes = resolveDuel(guard, p, true);
+                if (battleRes.outcomeType === 'killed' && battleRes.winner.id === 'player') {
+                  battleRes.lootInfo = handleNpcKilledByPlayer(guard, { isSelfDefense: true });
+                } else if (battleRes.outcomeType === 'player_dead') {
+                  p.alive = false;
+                  p.deathReason = p.deathReason || `强闯${borderSect.name}领地【${stepTile.name}】，遭边防修士${guard.name}拦截格杀`;
+                  if (state.lastDeathReport) state.lastDeathReport.reason = p.deathReason;
+                  inscribeHallOfFame(p);
+                } else {
+                  guard.tileIndex = borderSect.homeTileIndex;
+                  rebuildSpatialIndex();
+                }
+                addLog(state.year, 'player', `【边防截杀】${p.name}途经敌宗${borderSect.name}领地「${stepTile.name}」触发边防拦截！`);
+                saveToStorage();
+                return { ok: true, arrived: p.tileIndex === targetTileIndex, interrupted: true, elapsed: elapsed + 1, reason: p.alive ? 'pursuit' : 'dead', pursuitEvent: { sectName: borderSect.name, pursuer: guard, battleRes } };
               }
-              addLog(state.year, 'player', `【边防截杀】${p.name}途经敌宗${borderSect.name}领地「${stepTile.name}」触发边防拦截！`);
-              saveToStorage();
-              return { ok: true, arrived: p.tileIndex === targetTileIndex, interrupted: true, elapsed: elapsed + 1, reason: p.alive ? 'pursuit' : 'dead', pursuitEvent: { sectName: borderSect.name, pursuer: guard, battleRes } };
+            } else {
+              // 仅存高出主角 >=2 个大境界的大能
+              const highGuards = regionGuards.filter(n => n.realmIndex >= p.realmIndex + 2);
+              const topHigh = highGuards[0];
+              if (topHigh) {
+                const hasPersonalGrudge = topHigh.relations && topHigh.relations.enemyIds && topHigh.relations.enemyIds.includes('player');
+                if (hasPersonalGrudge && !topHigh.isSecludedAncestor && topHigh.status === '正常') {
+                  topHigh.tileIndex = p.tileIndex; rebuildSpatialIndex();
+                  const battleRes = resolveDuel(topHigh, p, true);
+                  if (battleRes.outcomeType === 'killed' && battleRes.winner.id === 'player') {
+                    battleRes.lootInfo = handleNpcKilledByPlayer(topHigh, { isSelfDefense: true });
+                  } else if (battleRes.outcomeType === 'player_dead') {
+                    p.alive = false; p.deathReason = p.deathReason || `血仇大能${topHigh.name}亲自截杀`;
+                    if (state.lastDeathReport) state.lastDeathReport.reason = p.deathReason;
+                    inscribeHallOfFame(p);
+                  }
+                  saveToStorage();
+                  return { ok: true, arrived: p.tileIndex === targetTileIndex, interrupted: true, elapsed: elapsed + 1, reason: p.alive ? 'pursuit' : 'dead', pursuitEvent: { sectName: borderSect.name, pursuer: topHigh, battleRes } };
+                } else if (!topHigh.isSecludedAncestor && topHigh.status === '正常') {
+                  const roll = Math.random();
+                  if (roll < 0.65) {
+                    addLog(state.year, 'player', `【大能神念】途经${borderSect.name}「${stepTile.name}」，一道恐怖神念扫过却不屑理会，${p.name}安然通过。`);
+                  } else if (roll < 0.90) {
+                    p.tileIndex = lastSafeTile;
+                    syncCompanionsToPlayer();
+                    state.selectedTileIndex = p.tileIndex;
+                    applyInjury(p, 1);
+                    addLog(state.year, 'danger', `【隔空威压】${borderSect.name}大能「${topHigh.name}」自「${stepTile.name}」隔空降下一道神念威压将${p.name}震伤驱离！`);
+                    saveToStorage();
+                    return {
+                      ok: true, arrived: false, interrupted: true, elapsed: elapsed + 1, reason: 'high_repel',
+                      repelEvent: { sectName: borderSect.name, master: topHigh, tileName: stepTile.name }
+                    };
+                  } else if (topHigh.morality < -20 || stepTile.type === 'sect') {
+                    const outerDisciple = createNpc({
+                      sectId: borderSect.id, realmIndex: p.realmIndex, subStage: GameUtils.randInt(0, 2),
+                      role: '弟子', regionId, tileIndex: p.tileIndex
+                    });
+                    registerKnownName(outerDisciple);
+                    state.npcs.push(outerDisciple);
+                    rebuildSpatialIndex();
+                    const battleRes = resolveDuel(outerDisciple, p, true);
+                    if (battleRes.outcomeType === 'killed' && battleRes.winner.id === 'player') {
+                      battleRes.lootInfo = handleNpcKilledByPlayer(outerDisciple, { isSelfDefense: true });
+                    } else if (battleRes.outcomeType === 'player_dead') {
+                      p.alive = false; p.deathReason = p.deathReason || `遭${borderSect.name}外门弟子${outerDisciple.name}奉命拦截格杀`;
+                      if (state.lastDeathReport) state.lastDeathReport.reason = p.deathReason;
+                      inscribeHallOfFame(p);
+                    }
+                    addLog(state.year, 'player', `【大能遣徒】${borderSect.name}的${topHigh.name}随口遣外门同阶弟子「${outerDisciple.name}」拦截${p.name}！`);
+                    saveToStorage();
+                    return { ok: true, arrived: p.tileIndex === targetTileIndex, interrupted: true, elapsed: elapsed + 1, reason: p.alive ? 'pursuit' : 'dead', pursuitEvent: { sectName: borderSect.name, pursuer: outerDisciple, battleRes } };
+                  }
+                }
+                // 闭关/闭死关/秘境中 -> 0% 拦截直接放行
+              }
             }
           }
         }
       }
 
-      const tick = stepOneYear({ skipSave: true, skipBottleneckInterrupt: true, activityMode: 'travel' });
+      const tick = stepOneYear({
+        skipSave: true,
+        skipBottleneckInterrupt: true,
+        activityMode: 'travel',
+        travelAdventureProb: years >= 5 ? 0.02 : undefined
+      });
       elapsed += 1;
       if (tick.interrupted) {
         saveToStorage();
@@ -1895,7 +2144,16 @@ window.GameEngine = (() => {
     return { ok: true, arrived: true, years: elapsed };
   }
 
-  function teleportPlayer(targetRegionId, forceLeaveExpedition = false) {
+  function getCrossRegionCost(targetRegionId, mode = 'array') {
+    const targetCfg = getRegionConfig(targetRegionId);
+    const tier = targetCfg ? (targetCfg.regionTier || 1) : 1;
+    if (mode === 'boat') {
+      return (GameConfig.MERCHANT_BOAT_COST_BY_TIER && GameConfig.MERCHANT_BOAT_COST_BY_TIER[tier]) || (tier === 3 ? 2500 : (tier === 2 ? 1500 : 600));
+    }
+    return (GameConfig.TELEPORT_COST_BY_TIER && GameConfig.TELEPORT_COST_BY_TIER[tier]) || (tier === 3 ? 30000 : (tier === 2 ? 10000 : 3000));
+  }
+
+  function teleportPlayer(targetRegionId, forceLeaveExpedition = false, mode = 'array') {
     const p = state.player;
     if (!p.alive) return { ok: false, msg: '主角已逝。' };
     if (p.expeditionId) {
@@ -1903,27 +2161,88 @@ window.GameEngine = (() => {
       if (!activeExp) {
         p.expeditionId = null;
       } else if (!forceLeaveExpedition) {
-        return { ok: false, inExpedition: true, msg: '你当前正随宗门军团行军出征中，是否先脱离军团再启用传送阵？' };
+        return { ok: false, inExpedition: true, msg: '你当前正随宗门军团行军出征中，是否先脱离军团再启用跨洲出行？' };
       } else {
         activeExp.hasPlayer = false;
         p.expeditionId = null;
       }
     }
     const curTile = getTile(p.regionId, p.tileIndex);
-    if (curTile.type !== 'teleport') return { ok: false, msg: '需先移动至本洲【跨洲传送阵】地块方可激活传送！' };
+    if (curTile.type !== 'teleport') return { ok: false, msg: '需先移动至本洲【跨洲传送阵】地块方可启程跨洲！' };
     if (targetRegionId === p.regionId) return { ok: false, msg: '你当前已在该大洲之内。' };
-    if (p.spiritStones < GameConfig.TELEPORT_COST) return { ok: false, msg: `传送阵需灵石 ${GameConfig.TELEPORT_COST} 枚，当前不足！` };
-
     const targetCfg = getRegionConfig(targetRegionId);
-    p.spiritStones -= GameConfig.TELEPORT_COST;
+    if (!targetCfg) return { ok: false, msg: '目标大洲无效。' };
+
+    if (mode === 'boat') {
+      const boatCost = getCrossRegionCost(targetRegionId, 'boat');
+      if (p.spiritStones < boatCost) return { ok: false, msg: `跨界商船灵舟需船资 ${GameUtils.formatNumber(boatCost)} 灵石，当前不足！` };
+      p.spiritStones -= boatCost;
+      const boatYears = GameUtils.randInt(20, 30);
+      for (let by = 0; by < boatYears; by++) {
+        const tick = stepOneYear({ skipSave: true, skipAdventureCheck: true, skipBottleneckInterrupt: true, skipSeclusionChecks: true, activityMode: 'travel' });
+        if (!p.alive || tick.reason === 'dead') {
+          saveToStorage();
+          return { ok: false, dead: true, msg: '跨界渡海漫漫途中大限已至，未能抵达彼岸。' };
+        }
+      }
+      let injuryNote = '';
+      if (p.realmIndex <= 1) {
+        const seaRoll = Math.random();
+        if (seaRoll < 0.12) {
+          p.alive = false;
+          p.deathReason = `搭乘跨界商船渡海前往【${targetCfg.name}】途中遭遇空间飓风，船毁人亡`;
+          recordDeathReport({ killerName: '域外星海乱流', killerRealmText: '天灾劫难', killerSectName: '跨界商船', reason: p.deathReason });
+          inscribeHallOfFame(p);
+          addLog(state.year, 'danger', `【船毁人亡】${p.name}随商船渡海遭域外乱流吞噬，陨落于星海之间！`);
+          saveToStorage();
+          return { ok: false, dead: true, msg: p.deathReason };
+        } else if (seaRoll < 0.42) {
+          applyInjury(p, 3);
+          injuryNote = '（途中遇界海风暴受创，落地<b>重伤 3 年</b>）';
+        }
+      }
+      p.regionId = targetRegionId;
+      p.tileIndex = targetCfg.teleportIdx;
+      p.realmExclusionYears = 10;
+      syncCompanionsToPlayer();
+      state.viewRegionId = targetRegionId;
+      state.selectedTileIndex = targetCfg.teleportIdx;
+      addLog(state.year, 'player', `【商船渡海】${p.name}耗资 ${GameUtils.formatNumber(boatCost)} 灵石搭乘灵舟历时 ${boatYears} 年抵达【${targetCfg.name}】${injuryNote}，受【界域排斥】10 年。`);
+      saveToStorage();
+      return { ok: true, msg: `历经 <b>${boatYears} 年</b>星海颠簸，你终于乘商船灵舟抵达【${targetCfg.name}】${injuryNote}！<br>异域灵机互斥，已挂上 <b>【界域排斥】10 年</b>（修炼 -20%、战力 -10%）。` };
+    }
+
+    // 上古传送阵轨道
+    if (p.realmIndex <= 1) {
+      return { ok: false, msg: '炼气/筑基肉身难抗上古跨洲传送阵的空间撕裂之力（严禁使用）！请改乘【跨界商船灵舟】。' };
+    }
+    const cost = getCrossRegionCost(targetRegionId, 'array');
+    if (p.spiritStones < cost) return { ok: false, msg: `传送至【${targetCfg.name}】需催阵灵石 ${GameUtils.formatNumber(cost)} 枚，当前不足！` };
+
+    p.spiritStones -= cost;
+    let backlashNote = '';
+    if (p.realmIndex === 2) {
+      applyInjury(p, 4);
+      p.age += 15;
+      if (p.age >= p.lifespan) {
+        p.alive = false;
+        p.deathReason = `结丹期强行催动上古传送阵前往【${targetCfg.name}】，遭空间撕裂折寿暴毙`;
+        recordDeathReport({ killerName: '上古空间乱流', killerRealmText: '空间反噬', killerSectName: '跨洲传送阵', reason: p.deathReason });
+        inscribeHallOfFame(p);
+        saveToStorage();
+        return { ok: false, dead: true, msg: p.deathReason };
+      }
+      backlashNote = '（结丹肉身强承空间撕裂反噬：<b>重伤 4 年 · 折寿 15 载</b>）';
+    }
     p.regionId = targetRegionId;
     p.tileIndex = targetCfg.teleportIdx;
+    p.realmExclusionYears = 10;
     syncCompanionsToPlayer();
     state.viewRegionId = targetRegionId;
     state.selectedTileIndex = targetCfg.teleportIdx;
-    addLog(state.year, 'player', `【跨洲传送】${p.name}耗费 ${GameConfig.TELEPORT_COST} 灵石催动传送阵，瞬息抵达【${targetCfg.name}】。`);
+    addLog(state.year, 'player', `【跨洲传送】${p.name}耗费 ${GameUtils.formatNumber(cost)} 灵石催动上古传送阵抵达【${targetCfg.name}】${backlashNote}，受【界域排斥】10 年。`);
     saveToStorage();
-    return { ok: true, msg: `空间灵光闪烁，你已瞬移至【${targetCfg.name}】传送阵！` };
+    return { ok: true, msg: `空间灵光闪烁，你已瞬移抵达【${targetCfg.name}】传送阵！${backlashNote}<br>异域水土未服，挂上 <b>【界域排斥】10 年</b>（修炼 -20%、战力 -10%）。` };
   }
 
   // ================= 动态职位排位 =================
@@ -1955,18 +2274,19 @@ window.GameEngine = (() => {
     const { elderMinRealm, grandElderMinRealm } = getSectRoleThresholds(sect.tier);
     activeMembers.sort((a, b) => calcCombatPower(b) - calcCombatPower(a));
     let currentLeader = activeMembers.find(m => m.role === '掌门') || null;
-    const eligiblePool = activeMembers.filter(m => !(m.isPlayer && (m.demotedCooldown || 0) > 0));
-    const topPowerMember = eligiblePool[0] || activeMembers[0];
+    const eligiblePool = activeMembers.filter(m => !m.retiredFromLeader && !(m.isPlayer && (m.demotedCooldown || 0) > 0));
+    const topPowerMember = eligiblePool[0] || activeMembers.find(m => !m.retiredFromLeader) || activeMembers[0];
     const eligibleTop = eligiblePool.find(m => (m.loyalty || 50) >= 50) || eligiblePool[0] || activeMembers[0];
 
     if (!currentLeader) {
       eligibleTop.role = '掌门';
+      eligibleTop.retiredFromLeader = false;
       currentLeader = eligibleTop;
       if (!silent) {
         addBiography(eligibleTop, `临危受命，继任${sect.name}掌门。`, true);
         addLog(state.year, eligibleTop.isPlayer ? 'player' : 'sect', `【掌门继任】${sect.name}群龙无首，${eligibleTop.name}出任新掌门！`);
       }
-    } else if (topPowerMember && topPowerMember.id !== currentLeader.id && !topPowerMember.isPlayer && (topPowerMember.loyalty || 50) >= 50) {
+    } else if (topPowerMember && topPowerMember.id !== currentLeader.id && !topPowerMember.isPlayer && !topPowerMember.retiredFromLeader && (topPowerMember.loyalty || 50) >= 50) {
       // 严禁对师尊/道侣或由主角自动逼宫夺权；和平禅让退居太上长老（或长老），仅无亲密且恶名者低概率逼宫
       const isRelated = isMasterOrSpouseBetween(topPowerMember, currentLeader);
       const oldPower = calcCombatPower(currentLeader);
@@ -1977,6 +2297,7 @@ window.GameEngine = (() => {
           topPowerMember.role = '掌门';
           currentLeader = topPowerMember;
           prevLeader.role = prevLeader.realmIndex >= grandElderMinRealm ? '太上长老' : '长老';
+          if (prevLeader.isPlayer) prevLeader.retiredFromLeader = true;
           if (!silent) {
             addBiography(topPowerMember, `受前代掌门${prevLeader.name}禅让，执掌${sect.name}。`, true);
             addBiography(prevLeader, `在${sect.name}体面禅位于${topPowerMember.name}，退居${prevLeader.role}。`);
@@ -2015,7 +2336,6 @@ window.GameEngine = (() => {
     }
 
     const remaining = activeMembers.filter(m => m.id !== currentLeader.id);
-    const seatCaps = getSectSeatCaps(sect.tier || 1);
     const demotedSet = new Set();
     for (const m of remaining) {
       if (m.isPlayer && (m.demotedCooldown || 0) > 0) {
@@ -2027,45 +2347,26 @@ window.GameEngine = (() => {
       .filter(m => !demotedSet.has(m.id))
       .sort((a, b) => calcCombatPower(b) - calcCombatPower(a));
 
-    const assignedGrandIds = new Set();
-    const grandCands = eligibleRankPool.filter(m => m.realmIndex >= grandElderMinRealm || m.role === '太上长老');
+    // 废除硬席位上限强踢忠诚元老：境界达标或已身居尊位者均保留对应尊位
     let grandCount = 0;
-    for (const m of grandCands) {
-      if (grandCount < seatCaps.grandElder) {
-        m.role = '太上长老';
-        assignedGrandIds.add(m.id);
-        grandCount++;
-      }
-    }
-
-    const assignedElderIds = new Set();
-    const elderCands = eligibleRankPool.filter(m =>
-      !assignedGrandIds.has(m.id) &&
-      (m.realmIndex >= elderMinRealm || m.role === '长老' || m.role === '太上长老' || m.role === '核心客卿')
-    );
     let elderCount = 0;
-    for (const m of elderCands) {
-      if (elderCount < seatCaps.elder) {
+    for (const m of eligibleRankPool) {
+      if (m.realmIndex >= grandElderMinRealm || m.role === '太上长老' || m.retiredFromLeader) {
+        m.role = '太上长老';
+        grandCount++;
+      } else if (m.realmIndex >= elderMinRealm || m.role === '长老') {
         m.role = '长老';
-        assignedElderIds.add(m.id);
         elderCount++;
       } else {
-        m.role = '核心客卿';
-        assignedElderIds.add(m.id);
-      }
-    }
-
-    for (const m of eligibleRankPool) {
-      if (!assignedGrandIds.has(m.id) && !assignedElderIds.has(m.id)) {
         m.role = '弟子';
       }
     }
 
     const elderAndAboveCount = grandCount + elderCount;
-    if (elderAndAboveCount < 2 && elderCount < seatCaps.elder) {
+    if (elderAndAboveCount < 2) {
       const disciples = remaining.filter(m => m.role === '弟子' && !demotedSet.has(m.id))
         .sort((a, b) => calcUninjuredPower(b) - calcUninjuredPower(a));
-      const need = Math.min(disciples.length, 2 - elderAndAboveCount, seatCaps.elder - elderCount);
+      const need = Math.min(disciples.length, 2 - elderAndAboveCount);
       for (let i = 0; i < need; i++) {
         disciples[i].role = '长老';
       }
@@ -2126,14 +2427,16 @@ window.GameEngine = (() => {
         return true;
       }
     } else if (sect.tier === 2) {
+      const hasDasheng = members.some(m => m.realmIndex >= 7);
       const hasHeti = members.some(m => m.realmIndex >= 6);
       const lianxuCount = members.filter(m => m.realmIndex >= 5).length;
-      if ((hasHeti || lianxuCount >= 2) && ownedCount >= 5 && sect.treasury >= 150000) {
-        sect.treasury -= 150000;
+      const reqTreasury = hasDasheng ? 60000 : 150000;
+      if ((hasHeti || lianxuCount >= 2) && ownedCount >= 5 && sect.treasury >= reqTreasury) {
+        sect.treasury -= reqTreasury;
         sect.tier = 3;
         sect.tierName = '顶级圣地';
         sect.servants = Math.max(sect.servants || 0, 6000);
-        const msg = `【圣地崛起】${sect.name}大能云集、实耗 150,000 底蕴重塑圣域道庭，正式跻身【顶级圣地】之列！`;
+        const msg = `【圣地崛起】${sect.name}${hasDasheng ? '大乘至尊坐镇' : '大能云集'}、实耗 ${GameUtils.formatNumber(reqTreasury)} 底蕴重塑圣域道庭，正式跻身【顶级圣地】之列！`;
         addLog(state.year, 'sect', msg);
         addChronicle(sect.regionId, msg);
         rerankSect(sect.id, true);
@@ -2141,6 +2444,36 @@ window.GameEngine = (() => {
       }
     }
     return false;
+  }
+
+  function abdicateLeadership(successorId) {
+    const p = state.player;
+    if (!p.alive || !p.sectId || p.role !== '掌门') {
+      return { ok: false, msg: '仅本宗现任掌门可钦点继任者体面退位！' };
+    }
+    const sect = getSect(p.sectId);
+    if (!sect || !sect.alive) return { ok: false, msg: '宗门不存在。' };
+    const succ = getNpcById(successorId);
+    if (!succ || succ.sectId !== sect.id || succ.isSecludedAncestor) {
+      return { ok: false, msg: '继任者无效或不在本宗。' };
+    }
+    if ((succ.loyalty || 0) < 60) {
+      return { ok: false, msg: `「${succ.name}」忠诚度不足 60（当前 ${succ.loyalty || 0}），难托付大统！` };
+    }
+    if (succ.role !== '长老' && succ.role !== '太上长老' && sect.saintChildId !== succ.id) {
+      return { ok: false, msg: '仅可禅位于忠诚 ≥ 60 之长老、太上长老或当代圣子！' };
+    }
+    if (sect.saintChildId === succ.id) sect.saintChildId = null;
+    p.role = '太上长老';
+    p.retiredFromLeader = true;
+    succ.role = '掌门';
+    succ.retiredFromLeader = false;
+    rerankSect(sect.id, true);
+    addBiography(p, `于【${sect.name}】体面禅让掌门之位于「${succ.name}」，退居太上长老潜心大道。`, true);
+    addBiography(succ, `受前掌门「${p.name}」钦点禅让，继任【${sect.name}】掌门！`, true);
+    addLog(state.year, 'player', `【体面禅让】${sect.name}掌门${p.name}钦点「${succ.name}」继任掌门，自己退居太上长老（永享长老高层供奉且不再被推举还政）！`);
+    saveToStorage();
+    return { ok: true, msg: `你已体面退居【太上长老】，钦点忠诚元老「<b>${succ.name}</b>」执掌【${sect.name}】！（今后你在 52% 高层供奉池中将按太上尊位领薪，且不会被动复任掌门）` };
   }
 
   function recruitRogueToSect(npcId) {
@@ -2273,7 +2606,54 @@ window.GameEngine = (() => {
     sect.aggressiveness = GameUtils.clamp(selfish + styleBonus + advBonus + declineBonus, 5, 100);
   }
 
-  // ================= 信息迷雾 =================
+  // ================= 信息迷雾 & 野外神识估测 =================
+  function estimateCombatThreat(p, npc) {
+    if (!p || !npc) return { unlocked: false, estPower: 0, verdictText: '深不可测', tone: 'danger', unreadable: true };
+    const vis = getNpcVisibility(npc);
+    const truePower = calcCombatPower(npc);
+    const pPower = calcCombatPower(p);
+    const ratioLabel = (r) => {
+      if (r >= 1.60) return { verdictText: '十拿九稳', tone: 'jade' };
+      if (r >= 1.15) return { verdictText: '略占上风', tone: 'jade' };
+      if (r >= 0.85) return { verdictText: '势均力敌', tone: 'gold' };
+      if (r >= 0.55) return { verdictText: '颇为棘手', tone: 'warn' };
+      return { verdictText: '凶多吉少', tone: 'danger' };
+    };
+    if (vis.statsVisible) {
+      const r = truePower > 0 ? (pPower / truePower) : 10;
+      const lbl = ratioLabel(r);
+      return { unlocked: true, estPower: truePower, exactPower: truePower, feigned: false, unreadable: false, ...lbl };
+    }
+    if (npc.realmIndex >= p.realmIndex + 2) {
+      return { unlocked: false, estPower: 0, exactPower: truePower, feigned: false, unreadable: true, verdictText: '深不可测（极度凶险）', tone: 'danger' };
+    }
+    // 确定性年度伪随机误差：同/低阶 ±15%，高 1 阶 ±25%
+    let hash = 2166136261;
+    const seedStr = `${state ? state.year : 1}_${npc.id}`;
+    for (let i = 0; i < seedStr.length; i++) {
+      hash ^= seedStr.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    const u1 = ((hash >>> 0) % 1000) / 1000;
+    const u2 = (((hash >>> 10) ^ 0x5bd1e995) >>> 0) % 1000 / 1000;
+    const u3 = (((hash >>> 17) ^ 0x27d4eb2d) >>> 0) % 1000 / 1000;
+    const maxErr = npc.realmIndex <= p.realmIndex ? 0.15 : 0.25;
+    let estPower = Math.max(1, Math.round(truePower * (1 + (u1 * 2 - 1) * maxErr)));
+
+    // 阴狠(<= -30)或携高阶法宝者有 35% 概率藏拙，虚低 20% ~ 35%
+    const pFbTier = p.fabao ? (p.fabao.tier || 0) : -1;
+    const canFeign = (npc.morality <= -30) || (npc.fabao && (npc.fabao.tier || 0) > pFbTier);
+    let feigned = false;
+    if (canFeign && u2 < 0.35) {
+      feigned = true;
+      const hideDrop = 0.20 + u3 * 0.15;
+      estPower = Math.max(1, Math.round(estPower * (1 - hideDrop)));
+    }
+    const r = estPower > 0 ? (pPower / estPower) : 10;
+    const lbl = ratioLabel(r);
+    return { unlocked: false, estPower, exactPower: truePower, feigned, unreadable: false, ...lbl };
+  }
+
   function getNpcVisibility(npc) {
     const p = state.player;
     const intelUnlocked = Boolean(p.unlockedIntel[npc.id]);
@@ -2350,6 +2730,21 @@ window.GameEngine = (() => {
 
   function getGiftCost(npc) { return Math.round(40 * GameConfig.REALMS[npc.realmIndex].priceMult); }
 
+  function calcTemperamentDelta(p, npc) {
+    if (!p || !npc) return 60;
+    const pSect = p.sectId ? getSect(p.sectId) : null;
+    const nSect = npc.sectId ? getSect(npc.sectId) : null;
+    const oppSect = Boolean(
+      pSect && nSect &&
+      ((pSect.style === 'righteous' && nSect.style === 'sinister') ||
+       (pSect.style === 'sinister' && nSect.style === 'righteous'))
+    );
+    const pElems = getRootElements(p.spiritRoot);
+    const nElems = getRootElements(npc.spiritRoot);
+    const sameElem = pElems.some(e => nElems.includes(e));
+    return Math.abs((p.morality || 0) - (npc.morality || 0)) + (oppSect ? 30 : 0) - (sameElem ? 25 : 0);
+  }
+
   function checkNpcSocialBarrier(p, npc) {
     if (!p || !npc) return { ok: false, msg: '对象不存在。', giftMult: 1, maxBond: 100 };
     const gap = npc.realmIndex - p.realmIndex;
@@ -2357,32 +2752,104 @@ window.GameEngine = (() => {
     const isMasterRel = p.relations.masterId === npc.id || (npc.relations && npc.relations.masterId === 'player');
     const rTier = p.spiritRoot ? p.spiritRoot.tier : 'wei';
     const bond = getNpcBond(npc.id);
+    const soughtSuccess = Boolean(npc.seekDaoUnlockedByPlayer);
 
-    if (gap >= 4) {
+    if (gap >= 4 && !isMasterRel && !soughtSuccess) {
       return {
-        ok: false, gap, giftMult: 0, maxBond: 0,
-        msg: `${npc.name}（高出你 ${gap} 个大境界）境界天壤之别，视若蝼蚁闭门不见！`
+        ok: false, gap, canSeekDao: true, giftMult: 0.25, maxBond: 55,
+        msg: `${npc.name}（高出你 ${gap} 个大境界）深居简出，常人难窥门径！可尝试【叩关求道】一试仙缘。`
       };
     }
-    if (gap === 3) {
+    if (gap === 3 && !soughtSuccess) {
       if (!((sameSect && rTier === 'tian') || isMasterRel)) {
         return {
-          ok: false, gap, giftMult: 0, maxBond: 55,
-          msg: `${npc.name}（高出你 3 个大境界）神威如狱，仅同宗天灵根或直系师承可叩见！`
+          ok: false, gap, canSeekDao: true, giftMult: 0.25, maxBond: 55,
+          msg: `${npc.name}（高出你 3 个大境界）神威如狱，可尝试【叩关求道】争取机缘！`
         };
       }
       return { ok: true, gap, giftMult: 0.25, maxBond: 55 };
     }
-    if (gap === 2) {
+    if (gap === 2 && !soughtSuccess) {
       if (!(sameSect || rTier === 'tian' || rTier === 'yi' || bond >= 40 || isMasterRel)) {
         return {
-          ok: false, gap, giftMult: 0.60, maxBond: 100,
-          msg: `${npc.name}（高出你 2 个大境界）漠然端坐：“非同门、天/异灵根或好感 ≥ 40 之故交，恕不接见。”`
+          ok: false, gap, canSeekDao: true, giftMult: 0.60, maxBond: 100,
+          msg: `${npc.name}（高出你 2 个大境界）漠然端坐，可尝试【叩关求道】搏一缕垂青！`
         };
       }
       return { ok: true, gap, giftMult: 0.60, maxBond: 100 };
     }
-    return { ok: true, gap, giftMult: 1.0, maxBond: 100 };
+    return { ok: true, gap, giftMult: gap >= 3 ? 0.25 : (gap === 2 ? 0.60 : 1.0), maxBond: 100 };
+  }
+
+  function seekDaoGuidance(npcId) {
+    const p = state.player;
+    const npc = getNpcById(npcId);
+    if (!p || !p.alive || !npc) return { ok: false, msg: '对象不存在或不在世。' };
+    if (!isSameLocation(p, npc)) return { ok: false, msg: '需与该高阶大能身处同一地块，方可登门叩关求道！' };
+    const gap = npc.realmIndex - p.realmIndex;
+    if (gap < 2) return { ok: false, msg: '仅对高出你 ≥ 2 个大境界的大能需要【叩关求道】。' };
+    if (npc.relations.enemyIds.includes('player') || p.relations.enemyIds.includes(npc.id)) {
+      return { ok: false, msg: '双方既有血仇在身，登门岂非自投罗网！' };
+    }
+    if (npc.lastSeekDaoYear === state.year) {
+      return { ok: false, msg: `今年已在「${npc.name}」洞府前叩关求道过，请待来年再试诚心。` };
+    }
+    npc.lastSeekDaoYear = state.year;
+
+    const rTier = p.spiritRoot ? p.spiritRoot.tier : 'wei';
+    const rootBaseMap = { wei: 0.005, zhen: 0.02, yi: 0.06, tian: 0.15 };
+    const pRoot = rootBaseMap[rTier] || 0.005;
+    const sameSect = Boolean(p.sectId && npc.sectId && p.sectId === npc.sectId);
+    const bSameSect = sameSect ? 0.05 : 0;
+    const pElems = getRootElements(p.spiritRoot);
+    const nElems = getRootElements(npc.spiritRoot);
+    const bElemMatch = pElems.some(e => nElems.includes(e)) ? 0.06 : 0;
+    const dM = calcTemperamentDelta(p, npc);
+    const bDaoXin = ((npc.morality || 0) >= 20 && dM <= 50) ? 0.03 : 0;
+    const chance = GameUtils.clamp(pRoot + bSameSect + bElemMatch + bDaoXin - 0.06 * (gap - 1), 0.002, 0.30);
+
+    if (Math.random() < chance) {
+      npc.seekDaoUnlockedByPlayer = true;
+      const curBond = getNpcBond(npc.id);
+      const nextBond = Math.max(curBond + 22, 45);
+      p.npcBonds[npc.id] = Math.min(100, nextBond);
+      const expGain = Math.max(30, Math.round((GameConfig.REALMS[p.realmIndex].expPerSub || 100) * 0.25));
+      const subTxt = addPlayerExp(expGain);
+      addCombatInsight(6);
+      const pKey = getPojingKeyForRealm(p.realmIndex);
+      let pillGift = '';
+      if (Math.random() < 0.45) {
+        p.pills[pKey] = (p.pills[pKey] || 0) + 1;
+        pillGift = `，更随手赐下一枚 <b>${GameConfig.PILLS[pKey].name}</b>`;
+      }
+      addBiography(p, `于洞府外叩关诚感${npc.name}（${GameUtils.formatRealm(npc.realmIndex, npc.subStage)}），蒙大能破格接见论道！`, true);
+      addLog(state.year, 'player', `【叩关奇迹】${p.name}诚心感动「${npc.name}」（垂青率 ${(chance * 100).toFixed(1)}%），获破格接见传法、好感解锁上限并直达 ${p.npcBonds[npc.id]}！`);
+      saveToStorage();
+      return {
+        ok: true, success: true, chancePct: (chance * 100).toFixed(1),
+        msg: `仙缘垂青（命中率 ${(chance * 100).toFixed(1)}%）！「<b>${npc.name}</b>」竟被你的道心或资质打动，亲自打开禁制接见演法！<br>修为 <b>+${expGain}</b>${subTxt ? `（${subTxt}）` : ''}、实战感悟 +6${pillGift}，且好感飙升至 <b>${p.npcBonds[npc.id]}</b>并破格放开互动上限！`
+      };
+    }
+
+    // 失败分支
+    if ((npc.morality || 0) < 0 && Math.random() < 0.25) {
+      applyInjury(p, 1);
+      const nextBond = Math.max(-100, getNpcBond(npc.id) - 15);
+      p.npcBonds[npc.id] = nextBond;
+      addLog(state.year, 'danger', `【叩关受创】${p.name}贸然叩关打扰「${npc.name}」清修，遭大能威压震伤 1 年（好感 -15）。`);
+      saveToStorage();
+      return {
+        ok: true, success: false, injured: true, chancePct: (chance * 100).toFixed(1),
+        msg: `「<b>${npc.name}</b>」性情阴狠最厌蝼蚁聒噪（垂青率 ${(chance * 100).toFixed(1)}%），一道神念威压横扫而出将你震退，<b>重伤 1 年 · 好感 -15</b>！`
+      };
+    }
+    const nextBond = Math.max(-100, getNpcBond(npc.id) - 3);
+    p.npcBonds[npc.id] = nextBond;
+    saveToStorage();
+    return {
+      ok: true, success: false, injured: false, chancePct: (chance * 100).toFixed(1),
+      msg: `「<b>${npc.name}</b>」淡漠拂袖闭门不纳（垂青率 ${(chance * 100).toFixed(1)}%），你无功而返（好感 -3）。`
+    };
   }
 
   function giftNpc(npcId) {
@@ -2397,15 +2864,18 @@ window.GameEngine = (() => {
     if (p.spiritStones < cost) return { ok: false, msg: `灵石不足！向${GameConfig.REALMS[npc.realmIndex].name}修士赠礼需 ${cost} 灵石。` };
 
     p.spiritStones -= cost; npc.lastGiftYear = state.year;
+    const dM = calcTemperamentDelta(p, npc);
     const rawDelta = GameUtils.randInt(25, 40);
-    const delta = Math.max(1, Math.round(rawDelta * barrier.giftMult));
+    const alignGiftMult = dM <= 50 ? 1.20 : (dM > 110 ? 0.50 : 1.0);
+    const delta = Math.max(1, Math.round(rawDelta * barrier.giftMult * alignGiftMult));
     const curBond = getNpcBond(npcId);
     const next = barrier.maxBond < 100
       ? Math.min(barrier.maxBond, Math.max(-100, curBond + delta))
       : GameUtils.clamp(curBond + delta, -100, 100);
     p.npcBonds[npcId] = next;
+    const alignNote = dM <= 50 ? '（脾性相投，收益 +20%）' : (dM > 110 ? '（道心水火，收益减半）' : '');
     addLog(state.year, 'player', `【礼尚往来】${p.name}赠予${npc.name} ${cost} 灵石礼单，好感 +${Math.max(0, next - curBond)}（现 ${next}）。`);
-    return { ok: true, msg: `花费 ${cost} 灵石赠礼，${npc.name}对你私人好感变为 <b>${next}</b>${barrier.gap === 3 ? '（跨 3 阶上限锁死 55）' : ''}！` };
+    return { ok: true, msg: `花费 ${cost} 灵石赠礼，${npc.name}对你私人好感变为 <b>${next}</b>${alignNote}！` };
   }
 
   function giftItemToNpc(npcId, bagIndexOrPillKey) {
@@ -2505,14 +2975,36 @@ window.GameEngine = (() => {
     }
 
     npc.lastTalkYear = state.year;
-    const delta = GameUtils.randInt(10, 18);
+    const dM = calcTemperamentDelta(p, npc);
     const curBond = getNpcBond(npcId);
+    let delta = 0;
+    let talkDesc = '';
+    if (dM <= 50) {
+      delta = GameUtils.randInt(12, 20);
+      talkDesc = '同道相投、谈玄甚欢';
+    } else if (dM <= 110) {
+      if (Math.random() < 0.45) {
+        delta = -GameUtils.randInt(3, 8);
+        talkDesc = '理念微歧、话不投机';
+      } else {
+        delta = GameUtils.randInt(6, 12);
+        talkDesc = '平淡切磋言辞';
+      }
+    } else {
+      if (Math.random() < 0.70) {
+        delta = -GameUtils.randInt(8, 18);
+        talkDesc = '道心水火、不欢而散';
+      } else {
+        delta = GameUtils.randInt(2, 6);
+        talkDesc = '勉强敷衍数语';
+      }
+    }
     const next = barrier.maxBond < 100
       ? Math.min(barrier.maxBond, Math.max(-100, curBond + delta))
       : GameUtils.clamp(curBond + delta, -100, 100);
     p.npcBonds[npcId] = next;
-    addLog(state.year, 'player', `【把茶论道】${p.name}与${npc.name}谈玄论道一番，私人好感变为 ${next}。`);
-    return { ok: true, bondDelta: Math.max(0, next - curBond), msg: `与${npc.name}交谈甚欢，好感变为 <b>${next}</b>${barrier.gap === 3 ? '（跨 3 阶上限 55）' : ''}！` };
+    addLog(state.year, 'player', `【把茶论道】${p.name}与${npc.name}${talkDesc}（ΔM=${dM}），私人好感变为 ${next}。`);
+    return { ok: true, bondDelta: next - curBond, msg: `与${npc.name}${talkDesc}（好感变化 <b>${delta >= 0 ? `+${delta}` : delta}</b> → <b>${next}</b>）！` };
   }
 
   function sparWithNpc(npcId) {
@@ -2528,18 +3020,30 @@ window.GameEngine = (() => {
     }
 
     npc.lastSparYear = state.year;
-    const delta = GameUtils.randInt(12, 20);
+    const dM = calcTemperamentDelta(p, npc);
     const curBond = getNpcBond(npcId);
+    let delta = GameUtils.randInt(12, 20);
+    let moodNote = '';
+    if (dM <= 50) {
+      delta = Math.round(delta * 1.2);
+      moodNote = '（惺惺相惜，收获 +20%）';
+    } else if (dM <= 110 && Math.random() < 0.45) {
+      delta = -GameUtils.randInt(3, 8);
+      moodNote = '（招式路数相冲，略生嫌隙）';
+    } else if (dM > 110 && Math.random() < 0.70) {
+      delta = -GameUtils.randInt(8, 18);
+      moodNote = '（道心相悖出手失重，不欢而散）';
+    }
     const next = barrier.maxBond < 100
       ? Math.min(barrier.maxBond, Math.max(-100, curBond + delta))
       : GameUtils.clamp(curBond + delta, -100, 100);
     p.npcBonds[npcId] = next;
     const sect = p.sectId ? getSect(p.sectId) : null;
     const yanwuBonus = (sect && npc.sectId === sect.id) ? getSectHallBonuses(sect).yanwuInsightBonus : 0;
-    const insightGain = 5 + yanwuBonus;
+    const insightGain = dM <= 50 ? Math.round((5 + yanwuBonus) * 1.2) : (5 + yanwuBonus);
     addCombatInsight(insightGain);
-    addLog(state.year, 'player', `【切磋请教】${p.name}向${npc.name}虚心讨教，点到即止，好感变为 ${next}、实战感悟 +${insightGain}。`);
-    return { ok: true, bondDelta: Math.max(0, next - curBond), insightGain, msg: `点到即止的切磋令你受益匪浅！与${npc.name}好感变为 <b>${next}</b>，实战感悟 +${insightGain}！` };
+    addLog(state.year, 'player', `【切磋请教】${p.name}向${npc.name}讨教，好感变为 ${next}、实战感悟 +${insightGain}。`);
+    return { ok: true, bondDelta: next - curBond, insightGain, msg: `切磋完毕${moodNote}！与${npc.name}好感变为 <b>${next}</b>（${delta >= 0 ? `+${delta}` : delta}），实战感悟 +${insightGain}！` };
   }
 
   function teachDisciple(npcId) {
@@ -2564,7 +3068,9 @@ window.GameEngine = (() => {
 
     const sect = p.sectId ? getSect(p.sectId) : null;
     const yanwuBonus = sect ? getSectHallBonuses(sect).yanwuCultBonus : 0;
-    const expGain = Math.max(20, Math.round((GameConfig.REALMS[npc.realmIndex].expPerSub || 100) * (0.35 + yanwuBonus)));
+    const dMTeach = calcTemperamentDelta(p, npc);
+    const teachAlignMult = dMTeach <= 50 ? 1.20 : 1.0;
+    const expGain = Math.max(20, Math.round((GameConfig.REALMS[npc.realmIndex].expPerSub || 100) * (0.35 + yanwuBonus) * teachAlignMult));
     if (npc.subStage < 3) {
       npc.exp += expGain;
       while (npc.subStage < 3) {
@@ -2947,16 +3453,22 @@ window.GameEngine = (() => {
   }
 
   // ================= 单挑与爆冷公式 =================
-  function resolveDuel(attacker, defender, isLethal) {
+  function resolveDuel(attacker, defender, isLethal, options = {}) {
     const atkWasInjured = (attacker.injuredYears || 0) > 0;
     const defWasInjured = (defender.injuredYears || 0) > 0;
     const atkComp = attacker.isPlayer ? getCompanionCombatSummary(attacker) : { bonus: 0, activeCompanions: [], passiveMasters: [] };
     const defComp = defender.isPlayer ? getCompanionCombatSummary(defender) : { bonus: 0, activeCompanions: [], passiveMasters: [] };
     let atkBase = calcCombatPower(attacker) + atkComp.bonus;
-    let defBase = calcCombatPower(defender) + defComp.bonus;
+    let defBase = (options && options.jointDefenseOverride)
+      ? Math.max(1, options.jointDefenseOverride.jointPower)
+      : (calcCombatPower(defender) + defComp.bonus);
     if (attacker._tempCombatMult) atkBase = Math.round(atkBase * attacker._tempCombatMult);
     if (defender._tempCombatMult) defBase = Math.round(defBase * defender._tempCombatMult);
     const affixNotes = [];
+    if (options && options.jointDefenseOverride) {
+      const jd = options.jointDefenseOverride;
+      affixNotes.push(`【大阵群殴合击】${jd.count} 名守军结成${jd.arrayMult > 1 ? `（法阵 ×${jd.arrayMult} 加持）` : ''}合击战阵迎敌，合击总战力达 <b>${GameUtils.formatNumber(defBase)}</b>！`);
+    }
 
     // 等比收敛【传音玉简 · 一呼百应】生死驰援系统
     const callHelpList = [];
@@ -3006,12 +3518,12 @@ window.GameEngine = (() => {
       affixNotes.push(`防御方同道助阵：${defComp.activeCompanions.map(c => `${c.npc.name}(+${GameUtils.formatNumber(c.contrib)})`).join('、')}！`);
     }
 
-    if (realmDiff < -1) {
+    if (!(options && options.ignoreRealmSuppression) && realmDiff < -1) {
       winner = defender; loser = attacker;
       if (atkFinal >= defFinal) { outcomeType = 'suppressed_escape'; applyInjury(attacker, 2); summary = `${attacker.name}底牌尽出仍无法跨越境界鸿沟，【重伤惨逃】！`; }
       else if (isLethal) { outcomeType = attacker.isPlayer ? 'player_dead' : 'killed'; summary = `境界压制下，${attacker.name}不敌${defender.name}，危在旦夕！`; }
       else { outcomeType = 'normal_win'; summary = `切磋中${attacker.name}败于${defender.name}手下。`; }
-    } else if (realmDiff > 1) {
+    } else if (!(options && options.ignoreRealmSuppression) && realmDiff > 1) {
       winner = attacker; loser = defender;
       if (defFinal > atkFinal) { outcomeType = 'suppressed_escape'; applyInjury(defender, 2); summary = `${defender.name}临危爆发未能反杀，【重伤惨逃】！`; }
       else if (isLethal) { outcomeType = defender.isPlayer ? 'player_dead' : 'killed'; summary = `${attacker.name}以绝对境界碾压，欲斩杀${defender.name}！`; }
@@ -3221,7 +3733,7 @@ window.GameEngine = (() => {
     return msg;
   }
 
-  function handleNpcKilledByPlayer(npc) {
+  function handleNpcKilledByPlayer(npc, options = {}) {
     state.player.kills += 1;
     const npcWallet = Math.max(0, npc.spiritStones || 0);
     const lootCap = Math.round(250 * GameConfig.REALMS[npc.realmIndex].priceMult);
@@ -3232,12 +3744,27 @@ window.GameEngine = (() => {
     const bIdx = bountyContracts.findIndex(b => (typeof b === 'string' ? b : b && b.npcId) === npc.id);
     const isActiveBountyTarget = bIdx >= 0 && (npc.bounty || 0) > 0;
 
-    if (!isActiveBountyTarget) {
+    const npcSectId = npc.sectId;
+    const pSectId = state.player.sectId;
+    const wasBloodFeud = Boolean(pSectId && npcSectId && pSectId !== npcSectId && (getSectRelation(pSectId, npcSectId) === '血仇' || (getSect(pSectId) && getSect(pSectId).annihilationWarWith === npcSectId)));
+    const isNemesisOrRival = Boolean(
+      (npc.relations && npc.relations.enemyIds && npc.relations.enemyIds.includes('player')) ||
+      (state.player.relations && state.player.relations.enemyIds && state.player.relations.enemyIds.includes(npc.id)) ||
+      state.player.fatedRivalId === npc.id
+    );
+    const isJustifiedKill = Boolean(isActiveBountyTarget || wasBloodFeud || isNemesisOrRival || options.isSelfDefense || options.isDraftBattle || (npc.bounty || 0) > 0);
+
+    if (!isJustifiedKill) {
       state.player.morality = GameUtils.clamp(state.player.morality - 12, -100, 100);
-      // 无故劫杀非死敌散修 -> 累计天机血榜悬赏值
-      if (!npc.sectId && !(npc.relations && npc.relations.enemyIds && npc.relations.enemyIds.includes('player'))) {
+      // 仅无故劫杀无辜散修或非血仇目标才累计天机血榜悬赏值
+      if (!npc.sectId) {
         state.player.bounty = (state.player.bounty || 0) + 35;
       }
+    }
+    // 斩杀同阶及以上强敌累计杀伐煞威
+    if (npc.realmIndex >= state.player.realmIndex) {
+      const detGain = (npc.realmIndex > state.player.realmIndex ? 8 : 4) + (npc.role === '掌门' || npc.role === '太上长老' ? 6 : 0);
+      state.player.deterrence = GameUtils.clamp((state.player.deterrence || 0) + detGain, 0, 100);
     }
 
     const lootedItems = [];
@@ -3289,7 +3816,10 @@ window.GameEngine = (() => {
       if (sect.affinity < -30) sect.blacklisted = true;
 
       if (wasBloodFeud) {
-        const killContrib = (npcRole === '太上长老' || npcRole === '掌门' || npcRole === '太上老祖') ? 180 : (npcRole === '长老' ? 80 : 30);
+        const pSectForContrib = state.player.sectId ? getSect(state.player.sectId) : null;
+        const tScale = pSectForContrib ? (pSectForContrib.tier === 1 ? 0.25 : (pSectForContrib.tier === 2 ? 0.6 : 1.0)) : 0.25;
+        const rawContrib = (npcRole === '太上长老' || npcRole === '掌门' || npcRole === '太上老祖') ? 180 : (npcRole === '长老' ? 80 : 30);
+        const killContrib = Math.max(5, Math.round(rawContrib * tScale));
         state.player.sectContribution = (state.player.sectContribution || 0) + killContrib;
         extraMsg += ` 替宗门剪除强敌，获战功贡献 <b>+${killContrib}</b>！`;
       }
@@ -3341,7 +3871,103 @@ window.GameEngine = (() => {
     return { lootStones, lootedItems, extraMsg };
   }
 
-  function playerEngageNpc(npcId, isLethal) {
+  function computeJointDefenseAtTile(regionId, tileIndex, ownerSectId, invaderRealmIndex, invaderObj = null) {
+    const tile = getTile(regionId, tileIndex);
+    const ownerSect = ownerSectId ? getSect(ownerSectId) : null;
+    if (!tile || !ownerSect || !ownerSect.alive) {
+      return { count: 0, jointPower: 0, arrayMult: 1.0, defenders: [], leadDefender: null };
+    }
+    const arrayMult = getTileArrayMultiplier(tile, ownerSect);
+    const seenIds = new Set();
+    const defenders = [];
+    const localPool = getNpcsAtLocation(regionId, tileIndex);
+    for (const n of localPool) {
+      if (!n || seenIds.has(n.id) || n.isSecludedAncestor) continue;
+      if (n.status === '闭关中' || n.status === '闭死关' || n.status === '秘境中' || (n.injuredYears || 0) > 0) continue;
+      const isFriendlyDef = n.sectId === ownerSect.id || (n.sectId && (isVassalOrSuzerain(ownerSect.id, n.sectId) || getSectRelation(ownerSect.id, n.sectId) === '同盟'));
+      if (isFriendlyDef) {
+        seenIds.add(n.id);
+        defenders.push(n);
+      }
+    }
+    // 加上已物理抵达此格的友方协防军团成员（严格去重）
+    for (const exp of getExpeditionsAt(regionId, tileIndex)) {
+      const expSect = getSect(exp.sectId);
+      if (!expSect || !expSect.alive) continue;
+      const isAllyExp = exp.sectId === ownerSect.id || isVassalOrSuzerain(ownerSect.id, exp.sectId) || getSectRelation(ownerSect.id, exp.sectId) === '同盟';
+      if (!isAllyExp) continue;
+      for (const id of [exp.leaderId, ...(exp.memberIds || [])].filter(Boolean)) {
+        if (seenIds.has(id)) continue;
+        const m = getNpcById(id);
+        if (m && !m.isSecludedAncestor && m.status !== '闭关中' && m.status !== '秘境中' && (m.injuredYears || 0) === 0) {
+          seenIds.add(id);
+          defenders.push(m);
+        }
+      }
+    }
+
+    defenders.sort((a, b) => calcCombatPower(b) - calcCombatPower(a));
+    const realmWeight = (dR) => {
+      if (dR <= 0) return 1.0;
+      if (dR === 1) return 0.85;
+      if (dR === 2) return 0.35;
+      return 0.06;
+    };
+    let rawSum = 0;
+    for (let i = 0; i < defenders.length; i++) {
+      const df = defenders[i];
+      const pi = calcCombatPower(df);
+      const dR = invaderRealmIndex - df.realmIndex;
+      rawSum += realmWeight(dR) * pi * Math.pow(0.90, i);
+    }
+    const jointPower = Math.max(0, Math.round(arrayMult * rawSum));
+    return { count: defenders.length, jointPower, arrayMult, defenders, leadDefender: defenders[0] || null };
+  }
+
+  function resolveAiSurrenderChoice(sectId, npcId, mode) {
+    const p = state.player;
+    const sect = getSect(sectId);
+    if (!p.alive || !sect || !sect.alive) return { ok: false, msg: '势力已不存在。' };
+    if (mode === 'slaughter') {
+      p.morality = GameUtils.clamp((p.morality || 0) - 35, -100, 100);
+      for (const rs of state.sects) {
+        if (rs.alive && rs.regionId === sect.regionId && rs.style === 'righteous' && rs.id !== p.sectId) {
+          rs.affinity = GameUtils.clamp((rs.affinity || 0) - GameUtils.randInt(25, 40), -100, 100);
+        }
+      }
+      addLog(state.year, 'danger', `【拒降强屠】${p.name}冷血拒绝「${sect.name}」叩首请降强行攻杀，善恶值 -35，同洲正道诸宗好感暴跌！`);
+      return playerEngageNpc(npcId, true, true);
+    }
+    if (mode === 'extort') {
+      const loot = Math.floor((sect.treasury || 0) * 0.50);
+      sect.treasury = Math.max(0, (sect.treasury || 0) - loot);
+      p.spiritStones += loot;
+      sect.affinity = GameUtils.clamp((sect.affinity || 0) - 25, -100, 100);
+      addLog(state.year, 'player', `【威压勒索】${sect.name}叩首交出半数国库（${GameUtils.formatNumber(loot)} 灵石）换取${p.name}暂退山门！`);
+      saveToStorage();
+      return { ok: true, surrendered: true, msg: `【${sect.name}】掌门战战兢兢奉上 <b>${GameUtils.formatNumber(loot)} 灵石</b>（半数国库底蕴）买命，你挥袖收赃离去！` };
+    }
+    if (mode === 'vassal') {
+      const pSect = p.sectId ? getSect(p.sectId) : null;
+      const usePersonalSuzerain = p.realmIndex >= 6 || !pSect || p.role !== '掌门';
+      sect.suzerainId = usePersonalSuzerain ? 'player' : pSect.id;
+      sect.annihilationWarWith = null;
+      if (pSect && !usePersonalSuzerain) {
+        if (pSect.annihilationWarWith === sect.id) pSect.annihilationWarWith = null;
+        setSectRelation(pSect.id, sect.id, '同盟');
+      }
+      sect.affinity = Math.max(sect.affinity || 0, 20);
+      p.deterrence = GameUtils.clamp((p.deterrence || 0) + 12, 0, 100);
+      const suzLabel = usePersonalSuzerain ? `散修至尊【${p.name}】私人供奉势力` : `【${pSect.name}】附庸`;
+      addLog(state.year, 'player', `【叩首归附】${sect.name}慑于${p.name}赫赫神威，递表纳贡成为${suzLabel}（年贡 25% 净产）！`);
+      addChronicle(sect.regionId, `【势压山门】${sect.name}在${p.name}个人武力威压下叩首归附，年贡 25% 净产！`);
+      saveToStorage();
+      return { ok: true, surrendered: true, msg: `【${sect.name}】全体高层叩首归附，正式成为你的${suzLabel}，今后每年直接上贡 25% 宗门净产！` };
+    }
+    return { ok: false, msg: '未知抉择。' };
+  }
+
+  function playerEngageNpc(npcId, isLethal, forceAssault = false) {
     const p = state.player;
     if (!p.alive) return { ok: false, msg: '主角已逝。' };
     let npc = getNpcById(npcId);
@@ -3349,27 +3975,83 @@ window.GameEngine = (() => {
     if (!isSameLocation(p, npc)) return { ok: false, msg: `需先前往目标所在地块（${getRegionConfig(npc.regionId).name}·${getTile(npc.regionId, npc.tileIndex).name}）！` };
 
     let guardianIntercept = null;
+    let jointDefenseInfo = null;
     const currentTile = getTile(p.regionId, p.tileIndex);
-    if (isLethal && currentTile.type === 'sect' && npc.sectId === currentTile.sectId) {
-      const targetSect = getSect(currentTile.sectId);
-      const localNpcs = getNpcsAtLocation(p.regionId, p.tileIndex).filter(n => n.sectId === currentTile.sectId && n.id !== npc.id);
-      const candidates = localNpcs.filter(n => !n.isSecludedAncestor || (targetSect.tier === 3 && p.realmIndex >= 6));
-      candidates.sort((a, b) => calcCombatPower(b) - calcCombatPower(a));
-      const guardian = candidates[0];
-      if (guardian && calcCombatPower(guardian) > calcCombatPower(npc) && Math.random() < 0.80) {
-        if (guardian.isSecludedAncestor) {
-          guardian.status = '正常';
-          addChronicle(p.regionId, `【老祖苏醒】${targetSect.name}闭死关的太上老祖「${guardian.name}」因外敌叩山门而出关迎战！`);
+
+    if (isLethal && currentTile && currentTile.owner && currentTile.owner !== p.sectId &&
+        (npc.sectId === currentTile.owner || isVassalOrSuzerain(currentTile.owner, npc.sectId) || getSectRelation(currentTile.owner, npc.sectId) === '同盟')) {
+      const targetSect = getSect(currentTile.owner);
+      if (targetSect && targetSect.alive) {
+        const jd = computeJointDefenseAtTile(p.regionId, p.tileIndex, targetSect.id, p.realmIndex, p);
+        const pComp = getCompanionCombatSummary(p);
+        const pTotalPow = calcCombatPower(p) + pComp.bonus;
+        // 威压请降检查（山门且战力比 >= 1.8，非灭门血仇，非闭死关死士）
+        const isBloodAnnih = Boolean(p.sectId && (targetSect.annihilationWarWith === p.sectId));
+        if (!forceAssault && currentTile.type === 'sect' && !isBloodAnnih && jd.jointPower > 0 && pTotalPow >= jd.jointPower * 1.80) {
+          const leader = getSectMembers(targetSect.id, false).find(m => m.role === '掌门' && !m.isSecludedAncestor);
+          if (!leader || (leader.loyalty || 50) < 92) {
+            return {
+              ok: true,
+              surrenderOffer: {
+                sect: targetSect,
+                npcId,
+                playerPow: pTotalPow,
+                jointPower: jd.jointPower,
+                defenderCount: jd.count,
+                canPersonalVassal: p.realmIndex >= 6 || !p.sectId || p.role !== '掌门'
+              }
+            };
+          }
         }
-        guardianIntercept = { originalTarget: npc, guardian };
-        npc = guardian;
-        addLog(state.year, 'player', `【叩山门护短】${p.name}在${currentTile.name}山门行凶！护山大能「${guardian.name}」现身拦截！`);
+        // 大阵反单刷合击战阵
+        if (jd.count >= 2 && jd.jointPower > calcCombatPower(npc)) {
+          jointDefenseInfo = jd;
+          if (jd.leadDefender && jd.leadDefender.id !== npc.id) {
+            guardianIntercept = { originalTarget: npc, guardian: jd.leadDefender };
+            npc = jd.leadDefender;
+          }
+          addLog(state.year, 'player', `【护宗合击】${p.name}强闯${targetSect.name}领地【${currentTile.name}】，${jd.count} 名守军依托大阵合击迎敌（合击战力 ${GameUtils.formatNumber(jd.jointPower)}）！`);
+        } else if (currentTile.type === 'sect' && targetSect.tier === 3 && p.realmIndex >= 6) {
+          const anc = getNpcsAtLocation(p.regionId, p.tileIndex).find(n => n.sectId === targetSect.id && n.isSecludedAncestor);
+          if (anc) {
+            anc.status = '正常';
+            guardianIntercept = { originalTarget: npc, guardian: anc };
+            npc = anc;
+            addChronicle(p.regionId, `【老祖苏醒】${targetSect.name}太上老祖「${anc.name}」因外敌叩山门而出关迎战！`);
+          }
+        }
       }
     }
 
     p.unlockedIntel[npc.id] = true;
-    const res = resolveDuel(p, npc, isLethal);
+    const duelOpts = {};
+    if (jointDefenseInfo && jointDefenseInfo.count >= 3 && jointDefenseInfo.arrayMult > 1.0) {
+      duelOpts.ignoreRealmSuppression = true;
+      duelOpts.jointDefenseOverride = {
+        count: jointDefenseInfo.count,
+        jointPower: jointDefenseInfo.jointPower,
+        arrayMult: jointDefenseInfo.arrayMult,
+        leadDefender: jointDefenseInfo.leadDefender
+      };
+    } else if (jointDefenseInfo && jointDefenseInfo.jointPower > calcCombatPower(npc)) {
+      duelOpts.jointDefenseOverride = {
+        count: jointDefenseInfo.count,
+        jointPower: jointDefenseInfo.jointPower,
+        arrayMult: jointDefenseInfo.arrayMult,
+        leadDefender: jointDefenseInfo.leadDefender
+      };
+    }
+
+    const res = resolveDuel(p, npc, isLethal, duelOpts);
     res.targetNpc = npc; res.guardianIntercept = guardianIntercept;
+
+    // 防无伤单刷：强闯大阵合击即使险胜，若 P_合击 >= 0.45 * P_入侵者 必挂 2~4 年重伤
+    if (isLethal && jointDefenseInfo && res.winner && res.winner.id === 'player' && jointDefenseInfo.jointPower >= res.atkBase * 0.45) {
+      const hardWound = GameUtils.randInt(2, 4);
+      applyInjury(p, hardWound);
+      res.affixNotes = res.affixNotes || [];
+      res.affixNotes.push(`⚔️ 【强闯大阵反震】虽力破 ${jointDefenseInfo.count} 名守军合击，然真元耗损严重，战后重伤 ${hardWound} 年！`);
+    }
 
     if (res.outcomeType === 'killed' && res.winner.id === 'player') {
       const lootInfo = handleNpcKilledByPlayer(npc);
@@ -3704,7 +4386,8 @@ window.GameEngine = (() => {
 
     if (sect.treasury < claimCost) return { ok: false, msg: `宗门底蕴不足 ${claimCost} 灵石！` };
     sect.treasury -= claimCost; tile.owner = sect.id;
-    const claimContrib = tile.type === 'vein' ? 80 : 40;
+    const tScaleClaim = sect.tier === 1 ? 0.25 : (sect.tier === 2 ? 0.6 : 1.0);
+    const claimContrib = Math.max(5, Math.round((tile.type === 'vein' ? 80 : 40) * tScaleClaim));
     p.sectContribution = (p.sectContribution || 0) + claimContrib;
     addLog(state.year, 'sect', `【${isExpedition ? '远征插旗' : '开疆拓土'}】${sect.name}掌门${p.name}耗 ${claimCost} 底蕴占领${getRegionConfig(regionId).name}·${tile.name}（获贡献 +${claimContrib}）！`);
     if (isExpedition) saveToStorage();
@@ -3724,9 +4407,48 @@ window.GameEngine = (() => {
       for (const mId of (e.memberIds || [])) busyIds.add(mId);
     }
     return state.npcs.filter(n =>
-      n.sectId === sectId && !n.isSecludedAncestor && n.status !== '秘境中' &&
+      n.sectId === sectId && !n.isSecludedAncestor && n.status !== '秘境中' && n.status !== '闭关中' &&
       (n.injuredYears || 0) === 0 && !busyIds.has(n.id) && (n.role === '太上长老' || n.role === '长老' || n.role === '弟子')
     ).sort((a, b) => calcCombatPower(b) - calcCombatPower(a));
+  }
+
+  function getExpeditionMedianRealm(exp) {
+    if (!exp) return 0;
+    const realms = [];
+    if (exp.hasPlayer && state.player && state.player.alive) realms.push(state.player.realmIndex || 0);
+    if (exp.leaderId) {
+      const ld = getNpcById(exp.leaderId);
+      if (ld) realms.push(ld.realmIndex || 0);
+    }
+    for (const mId of (exp.memberIds || [])) {
+      const m = getNpcById(mId);
+      if (m) realms.push(m.realmIndex || 0);
+    }
+    if (realms.length === 0) return 0;
+    realms.sort((a, b) => a - b);
+    return realms[Math.floor(realms.length / 2)];
+  }
+
+  function getMarchStepsPerYearByRealm(realmIndex) {
+    const r = GameUtils.clamp(realmIndex || 0, 0, 7);
+    if (r <= 1) return 0.34;
+    if (r === 2) return 0.5;
+    if (r <= 4) return 1.0;
+    if (r === 5) return 1.5;
+    return 2.0;
+  }
+
+  function disbandExpeditionsBetween(sectAId, sectBId) {
+    if (!state || !Array.isArray(state.expeditions) || !sectAId || !sectBId) return 0;
+    const toRemove = state.expeditions.filter(e =>
+      (e.sectId === sectAId && (e.targetSectId === sectBId || (getTile(e.regionId, e.targetTile) && getTile(e.regionId, e.targetTile).owner === sectBId))) ||
+      (e.sectId === sectBId && (e.targetSectId === sectAId || (getTile(e.regionId, e.targetTile) && getTile(e.regionId, e.targetTile).owner === sectAId)))
+    );
+    for (const exp of toRemove) {
+      disbandExpedition(exp);
+    }
+    if (toRemove.length > 0) rebuildSpatialIndex();
+    return toRemove.length;
   }
 
   function getExpeditionPower(exp) {
@@ -3856,7 +4578,7 @@ window.GameEngine = (() => {
     if (!mySect || !mySect.alive || !tTile) return null;
     const defSect = tTile.owner ? getSect(tTile.owner) : null;
 
-    const members = getSectMembers(sectId, false).filter(m => !m.isSecludedAncestor && m.status !== '秘境中');
+    const members = getSectMembers(sectId, false).filter(m => !m.isSecludedAncestor && m.status !== '秘境中' && m.status !== '闭关中');
     const advisors = members.filter(m => m.role === '太上长老' || m.role === '长老').sort((a, b) => b.realmIndex - a.realmIndex || calcCombatPower(b) - calcCombatPower(a));
     const advisor = advisors[0] || members.sort((a, b) => calcCombatPower(b) - calcCombatPower(a))[0] || state.player;
     const idleLeaders = getIdleSectLeaders(sectId);
@@ -3877,18 +4599,24 @@ window.GameEngine = (() => {
       route = path ? { startTile: tpIdx, path } : null;
     }
     const blockers = route ? [] : (hasBridgehead ? getBlockingSectsForTarget(sectId, regionId, targetTileIndex) : []);
-    const stepsPerYear = (recLeader && recLeader.realmIndex >= 3) ? 2 : 1;
-    const etaYears = route ? Math.max(1, Math.ceil(route.path.length / stepsPerYear)) : null;
+    const medRealm = recLeader ? recLeader.realmIndex : (state.player ? state.player.realmIndex : 0);
+    const stepsPerYear = getMarchStepsPerYearByRealm(medRealm);
+    const etaYears = route ? Math.max(1, Math.ceil(route.path.length / Math.max(0.25, stepsPerYear))) : null;
 
-    const myFighters = getSectMembers(sectId, true).filter(m => !m.isSecludedAncestor && m.status !== '秘境中');
-    const rawMyPow = getSectConventionalPower(sectId);
-    const myPow = (mission === 'attack' && isCrossRegion && !hasBridgehead) ? Math.round(rawMyPow * 0.85) : rawMyPow;
+    const targetRegCfg = getRegionConfig(regionId);
+    const targetRegTier = targetRegCfg ? (targetRegCfg.regionTier || 1) : 1;
+    const crossTpCost = targetRegTier === 3 ? 150000 : 60000;
+
+    const myFighters = getSectMembers(sectId, true).filter(m => !m.isSecludedAncestor && m.status !== '秘境中' && m.status !== '闭关中');
+    const rawMyPow = idleLeaders.slice(0, 6).reduce((s, m) => s + calcCombatPower(m), 0) || getSectConventionalPower(sectId);
+    const crossMult = !hasBridgehead ? 0.65 : (isCrossRegion ? 0.85 : 1.0);
+    const myPow = mission === 'attack' ? Math.round(rawMyPow * crossMult) : rawMyPow;
     const baseWarCost = 250 * (mySect.tier === 3 ? 20 : (mySect.tier === 2 ? 5 : 1));
-    const warCost = mission === 'attack' ? (isCrossRegion ? (baseWarCost * 2 + (hasBridgehead ? 0 : 12000)) : baseWarCost) : 0;
+    const warCost = mission === 'attack' ? (isCrossRegion ? (baseWarCost * 2 + (hasBridgehead ? 0 : crossTpCost)) : baseWarCost) : 0;
     const myMaxRealm = myFighters.reduce((mx, m) => Math.max(mx, m.realmIndex), 0);
     const startTileObj = route ? getTile(regionId, route.startTile) : null;
     const startTileName = startTileObj
-      ? (isCrossRegion && !hasBridgehead ? `${startTileObj.name}（跨洲传送阵）` : startTileObj.name)
+      ? (isCrossRegion && !hasBridgehead ? `${startTileObj.name}（跨洲传送大阵）` : startTileObj.name)
       : '无可达前线';
     const targetTileName = tTile.name;
 
@@ -3922,54 +4650,58 @@ window.GameEngine = (() => {
     let fogWarning = '';
     const risks = [];
     const intelUnlocked = Boolean(defSect && defSect.intelUnlocked);
+    const hasCrossLeader = (recLeader && recLeader.realmIndex >= 4) || (state.player && state.player.sectId === sectId && state.player.realmIndex >= 4);
+    const crossBlockedByTierOrLeader = isCrossRegion && (mySect.tier < 2 || !hasCrossLeader);
+
     if (defSect && defSect.alive) {
-      if (isCrossRegion && !hasBridgehead) {
-        risks.push(`跨洲界域入侵（未立桥头堡）：需耗 12,000 跨洲传送大阵底蕴 + 双倍军费（共 ${GameUtils.formatNumber(warCost)} 灵石），首战我方战力 ×0.85！`);
+      if (crossBlockedByTierOrLeader) {
+        risks.push(`跨洲天堑封锁：需宗门 ≥ 2 级且主将达【化神期】以上方可发起跨洲远征！`);
+      } else if (isCrossRegion && !hasBridgehead) {
+        risks.push(`跨洲界域入侵（未立桥头堡）：需耗 ${GameUtils.formatNumber(crossTpCost)} 跨洲传送大阵底蕴 + 双倍军费（共 ${GameUtils.formatNumber(warCost)} 灵石） + 每年 ${GameUtils.formatNumber(5000 * mySect.tier)} 异洲粮饷，且客场战力 ×0.65！`);
       } else if (isCrossRegion) {
-        risks.push(`跨洲远征（已立桥头堡）：免除传送阵费与战损，军费按常规双倍（${GameUtils.formatNumber(warCost)} 灵石）计。`);
+        risks.push(`跨洲远征（已立桥头堡）：战力 ×0.85，每年扣除 ${GameUtils.formatNumber(5000 * mySect.tier)} 跨洲粮饷。`);
       }
-      const rawDefPow = getSectConventionalPower(defSect.id);
+      const localPhy = getLocalPhysicalDefenseBreakdown(regionId, targetTileIndex, defSect.id);
+      const rawDefPow = localPhy.totalPower;
       if (!intelUnlocked) {
-        const hash = ((state.year * 17 + defSect.id.length * 31) % 51) - 25; // ±25%
+        const hash = ((state.year * 17 + defSect.id.length * 31) % 51) - 25;
         estDefPow = Math.round(rawDefPow * (1 + hash / 100));
-        fogWarning = '未购天机情报，敌宗战力估算存在 ±25% 误差。';
+        fogWarning = '未购天机情报，目标守军局部战力估算存在 ±25% 误差。';
       } else {
         estDefPow = rawDefPow;
       }
-      const defFighters = getSectMembers(defSect.id, true).filter(m => !m.isSecludedAncestor && m.status !== '秘境中');
-      const defMaxRealm = defFighters.reduce((mx, m) => Math.max(mx, m.realmIndex), 0);
-      if (defMaxRealm - myMaxRealm >= 2) risks.push(`敌方存在高出 2 阶以上的【${GameConfig.REALMS[defMaxRealm].name}期】镇压级大能！`);
+      const defMaxRealm = localPhy.defenders.reduce((mx, m) => Math.max(mx, m.realmIndex), 0);
+      if (defMaxRealm - myMaxRealm >= 2) risks.push(`敌方该防区存在高出 2 阶以上的【${GameConfig.REALMS[defMaxRealm].name}期】镇压级大能！`);
       if (defSect.tier === 3 && getSectOwnedTiles(defSect.id).length <= 1) risks.push('此乃顶级圣地祖庭死地，恐惊动【太上老祖】破关而出！');
-      if (!defSect.arrayShattered) risks.push('目标享有宗门护山大阵 +20% 守城加持');
-      const allies = state.sects.filter(s => s.alive && s.id !== defSect.id && s.id !== mySect.id && s.regionId === regionId && (getSectRelation(s.id, defSect.id) === '同盟' || isVassalOrSuzerain(s.id, defSect.id)));
-      if (allies.length > 0) {
-        const allyEst = allies.reduce((acc, a) => acc + Math.round(getSectConventionalPower(a.id) * 0.40), 0);
-        estDefPow += allyEst;
-        risks.push(`敌宗有同盟/附庸【${allies.map(a => a.name).join('、')}】驰援（约 +40% 战力）`);
+      const arrMult = getTileArrayMultiplier(tTile, defSect);
+      if (arrMult > 1.0) risks.push(`目标享有法阵守御 ×${arrMult.toFixed(2)} 加持`);
+      if (localPhy.arrivedAllies.length > 0) {
+        risks.push(`敌宗防线已驻扎同盟/附庸协防军【${localPhy.arrivedAllies.join('、')}】`);
       }
-      if (!defSect.arrayShattered) estDefPow = Math.round(estDefPow * 1.20);
     }
 
     let rating = '势均力敌';
-    if (!route) rating = '道路受阻';
+    if (!route || crossBlockedByTierOrLeader) rating = crossBlockedByTierOrLeader ? '跨洲门槛不足' : '道路受阻';
     else if (defSect && (isVassalOrSuzerain(mySect.id, defSect.id) || getSectRelation(mySect.id, defSect.id) === '同盟')) rating = '同盟禁攻';
     else if (risks.some(r => r.includes('镇压级大能'))) rating = '凶多吉少';
     else if (myPow > estDefPow * 1.25) rating = '稳操胜券';
     else if (myPow < estDefPow * 0.85) rating = '凶多吉少';
 
     let advisorText = '';
-    if (!route) {
+    if (crossBlockedByTierOrLeader) {
+      advisorText = `跨洲天堑凶险莫测！须晋升【一流大宗(Lv.2+)】且有【化神期】统帅挂帅方可跨洲远征。`;
+    } else if (!route) {
       advisorText = blockers.length > 0
         ? `启禀同道，通往【${targetTileName}】之路径已被【${blockers.join('、')}】领地封锁！须先购买通行权或先拔除挡路敌宗前线。`
         : `【${targetTileName}】周围四面受敌宗外围格阻隔，我军无法越界偷袭，须先逐格平推拔除敌方外围领地！`;
     } else if (rating === '同盟禁攻') {
       advisorText = `【${defSect.name}】与本宗乃同盟或藩属宗主关系，须先解除同盟或宣布独立方可起兵相伐！`;
     } else if (rating === '稳操胜券') {
-      advisorText = `我军可自【${startTileName}】挥师直指【${targetTileName}】（约 ${etaYears} 年抵达），敌势弱于我，此战大胜可期！`;
+      advisorText = `我军可自【${startTileName}】挥师直指【${targetTileName}】（约 ${etaYears} 年抵达），敌方局部守御弱于我，此战大胜可期！`;
     } else if (rating === '势均力敌') {
       advisorText = `自【${startTileName}】出兵约 ${etaYears} 年抵敌阵，双方战力在伯仲之间，若能亲赴押阵或择良将挂帅，胜面颇大。`;
     } else {
-      advisorText = `敌锋正盛或底蕴深不可测！即便自【${startTileName}】出兵仍恐折损惨重，望三思而后行。`;
+      advisorText = `敌方局部守御及大阵严密或存在高阶大能坐镇，强攻恐折损惨重，望三思而后行。`;
     }
 
     return {
@@ -3977,7 +4709,7 @@ window.GameEngine = (() => {
       advisorName: advisor ? advisor.name : '门中执事',
       advisorRole: advisor ? advisor.role : '长老',
       advisorRealm: advisor ? GameUtils.formatRealm(advisor.realmIndex, advisor.subStage) : '',
-      blocked: !route || rating === '同盟禁攻', blockers, startTileName, targetTileName, intelUnlocked,
+      blocked: !route || rating === '同盟禁攻' || crossBlockedByTierOrLeader, blockers, startTileName, targetTileName, intelUnlocked,
       etaYears, pathLen: route ? route.path.length : 0,
       myPow, estDefPow, fogWarning, risks, rating,
       recommendedLeaderId: recLeader ? recLeader.id : null,
@@ -4011,10 +4743,11 @@ window.GameEngine = (() => {
       if (tgt.annihilationWarWith === mySect.id) tgt.annihilationWarWith = null;
       setSectRelation(mySect.id, tgt.id, '同盟');
       tgt.affinity = Math.max(tgt.affinity, 20);
-      addLog(state.year, 'sect', `【八方来朝】${tgt.name}慑于${mySect.name}赫赫神威，正式纳贡称臣成为附庸（年贡 25% 净产）！`);
+      disbandExpeditionsBetween(mySect.id, tgt.id);
+      addLog(state.year, 'sect', `【八方来朝】${tgt.name}慑于${mySect.name}赫赫神威，正式纳贡称臣成为附庸（年贡 25% 净产），在途军团已全数撤回！`);
       addChronicle(mySect.regionId, `【势压群雄】${tgt.name}向${mySect.name}递交降书，纳贡称臣！`);
       saveToStorage();
-      return { ok: true, msg: `【${tgt.name}】掌门权衡利弊后慨然递上降书，从此成为我宗附庸（年上贡 25% 净产并结盟协防）！` };
+      return { ok: true, msg: `【${tgt.name}】掌门权衡利弊后慨然递上降书，从此成为我宗附庸（年上贡 25% 净产并结盟协防），双方在途军团已撤回！` };
     }
     setSectRelation(mySect.id, tgt.id, '血仇');
     addLog(state.year, 'sect', `【拒降决裂】${tgt.name}宁死不屈拒绝${mySect.name}招降，两宗结为血仇！`);
@@ -4022,21 +4755,214 @@ window.GameEngine = (() => {
     return { ok: true, msg: `【${tgt.name}】傲骨嶙峋拒绝归附，两宗撕破脸皮结为【血仇】！` };
   }
 
-  function offerVassalSubmission(targetSectId) {
+  function offerVassalSubmission(targetSectId, offerMode = 'stones') {
     const p = state.player;
     if (!p.alive || !p.sectId || p.role !== '掌门') return { ok: false, msg: '仅本宗掌门可决定纳贡称臣！' };
     const mySect = getSect(p.sectId);
     const suz = getSect(targetSectId);
     if (!mySect || !suz || !suz.alive || suz.id === mySect.id) return { ok: false, msg: '目标宗门无效。' };
-    if (!haveSharedTerritoryRegion(mySect.id, suz.id)) return { ok: false, msg: '仅可向在任一大洲共域的势力称臣。' };
+    if (suz.suzerainId) return { ok: false, msg: `【${suz.name}】自身亦乃他宗附庸，无权受降，请向其宗主递交降表！` };
+
+    const rel = getSectRelation(mySect.id, suz.id);
+    const isAtWar = rel === '血仇' || mySect.annihilationWarWith === suz.id || suz.annihilationWarWith === mySect.id;
+    if (!haveSharedTerritoryRegion(mySect.id, suz.id) && !isAtWar) {
+      return { ok: false, msg: '仅可向同洲共域或正处于血仇交战之敌宗纳贡称臣！' };
+    }
+    const myPow = getSectConventionalPower(mySect.id);
+    const suzPow = getSectConventionalPower(suz.id);
+    if (suzPow <= myPow && !isAtWar) {
+      return { ok: false, msg: `对方常规战力（${GameUtils.formatNumber(suzPow)}）尚未胜过我宗（${GameUtils.formatNumber(myPow)}），无须屈膝称臣。` };
+    }
+
+    const isAnnih = mySect.annihilationWarWith === suz.id || suz.annihilationWarWith === mySect.id;
+    let peaceFeeMsg = '';
+    if (isAnnih) {
+      if (offerMode === 'tile') {
+        const cedeCandidates = getSectOwnedTiles(mySect.id).filter(o => o.tile.type !== 'sect');
+        if (cedeCandidates.length === 0) {
+          return { ok: false, msg: '灭门血仇下割地称臣需至少拥有 1 块非山门领地可割让，请改以赔付 30% 国库底蕴称臣！' };
+        }
+        const ceded = cedeCandidates[0];
+        ceded.tile.owner = suz.id;
+        peaceFeeMsg = `并割让【${ceded.tile.name}】以解灭门死仇`;
+      } else {
+        const indemnity = Math.floor((mySect.treasury || 0) * 0.30);
+        if (mySect.treasury < Math.max(500, indemnity)) {
+          return { ok: false, msg: '灭门血仇下称臣须赔付 30% 国库底蕴（不少于 500 灵石）或割让 1 块外围领地！' };
+        }
+        mySect.treasury -= indemnity;
+        suz.treasury = Math.min(50000000, suz.treasury + indemnity);
+        peaceFeeMsg = `并赔付 30% 国库底蕴（${GameUtils.formatNumber(indemnity)} 灵石）赎罪`;
+      }
+    }
+
     mySect.suzerainId = suz.id;
     if (mySect.annihilationWarWith === suz.id) mySect.annihilationWarWith = null;
     if (suz.annihilationWarWith === mySect.id) suz.annihilationWarWith = null;
     setSectRelation(mySect.id, suz.id, '同盟');
     suz.affinity = Math.max(suz.affinity, 15);
-    addLog(state.year, 'sect', `【忍辱称臣】${mySect.name}向${suz.name}递交降表纳贡停战，暂保道统存续！`);
+    const recalled = disbandExpeditionsBetween(mySect.id, suz.id);
+    addLog(state.year, 'sect', `【忍辱称臣】${mySect.name}向${suz.name}递交降表纳贡停战${peaceFeeMsg}，双方 ${recalled} 支在途攻城军团已立刻撤回！`);
     saveToStorage();
-    return { ok: true, msg: `你忍辱负重向【${suz.name}】纳贡称臣（每年上缴 25% 净产），换取双方立即停战结盟！` };
+    return { ok: true, msg: `你忍辱向【${suz.name}】纳贡称臣（每年上缴 25% 净产）${peaceFeeMsg}，双方即刻停战结盟，在途进攻军团已全数撤回！` };
+  }
+
+  function proposeSectPeace(targetSectId, offerMode = 'stones') {
+    const p = state.player;
+    if (!p.alive || !p.sectId || (p.role !== '掌门' && p.role !== '太上长老' && p.role !== '长老')) {
+      return { ok: false, msg: '仅掌门、太上长老或长老可出使议和！' };
+    }
+    const mySect = getSect(p.sectId);
+    const tgt = getSect(targetSectId);
+    if (!mySect || !tgt || !tgt.alive || tgt.id === mySect.id) return { ok: false, msg: '目标宗门无效。' };
+    const rel = getSectRelation(mySect.id, tgt.id);
+    const isAnnih = mySect.annihilationWarWith === tgt.id || tgt.annihilationWarWith === mySect.id;
+    if (rel !== '血仇' && rel !== '交恶' && !isAnnih) {
+      return { ok: false, msg: `与【${tgt.name}】并未处于敌对交战状态。` };
+    }
+
+    const myPow = getSectConventionalPower(mySect.id);
+    const tgtPow = getSectConventionalPower(tgt.id);
+    const leaderTgt = getSectMembers(tgt.id, false).find(m => m.role === '掌门' && !m.isSecludedAncestor);
+    const envoyBonus = (p.realmIndex >= 4 ? 0.15 : 0.05) + (leaderTgt && getNpcBond(leaderTgt.id) >= 40 ? 0.25 : 0);
+
+    let payMsg = '';
+    if (isAnnih) {
+      // 灭门战硬门槛：必须割让至少 1 块非山门领地或赔付 30% 底蕴
+      if (offerMode === 'tile') {
+        const cedeCandidates = getSectOwnedTiles(mySect.id).filter(o => o.tile.type !== 'sect');
+        if (cedeCandidates.length === 0) return { ok: false, msg: '灭门战割地求和需至少拥有 1 块非山门外围领地！' };
+        const acceptProb = GameUtils.clamp(0.65 + envoyBonus, 0.30, 0.95);
+        if (Math.random() > acceptProb) {
+          return { ok: true, accepted: false, msg: `【${tgt.name}】执意雪耻，拒绝了割地停战请求（下次提高境界/私交再试）！` };
+        }
+        const ceded = cedeCandidates[0];
+        ceded.tile.owner = tgt.id;
+        payMsg = `割让【${ceded.tile.name}】`;
+      } else {
+        const indemnity = Math.max(500, Math.floor((mySect.treasury || 0) * 0.30));
+        if (mySect.treasury < indemnity) {
+          return { ok: false, msg: `灭门血战求和须赔付 30% 底蕴（${GameUtils.formatNumber(indemnity)} 灵石）或选择割让外围领地！` };
+        }
+        const acceptProb = GameUtils.clamp((myPow >= tgtPow * 0.8 ? 0.65 : 0.45) + envoyBonus, 0.25, 0.95);
+        if (Math.random() > acceptProb) {
+          return { ok: true, accepted: false, msg: `【${tgt.name}】拒不接受赔款和解，高呼血债血偿！` };
+        }
+        mySect.treasury -= indemnity;
+        tgt.treasury = Math.min(50000000, tgt.treasury + indemnity);
+        payMsg = `赔付底蕴 ${GameUtils.formatNumber(indemnity)} 灵石`;
+      }
+    } else {
+      const indemnity = Math.min(mySect.treasury, Math.max(300, Math.floor((mySect.treasury || 0) * 0.10)));
+      const acceptProb = GameUtils.clamp((myPow >= tgtPow * 0.7 ? 0.72 : 0.50) + envoyBonus, 0.30, 0.95);
+      if (Math.random() > acceptProb) {
+        return { ok: true, accepted: false, msg: `【${tgt.name}】使节冷笑拂袖，暂未答应停战！` };
+      }
+      mySect.treasury -= indemnity;
+      tgt.treasury = Math.min(50000000, tgt.treasury + indemnity);
+      payMsg = indemnity > 0 ? `奉上停战礼金 ${GameUtils.formatNumber(indemnity)} 灵石` : '诚意议和';
+    }
+
+    if (mySect.annihilationWarWith === tgt.id) mySect.annihilationWarWith = null;
+    if (tgt.annihilationWarWith === mySect.id) tgt.annihilationWarWith = null;
+    setSectRelation(mySect.id, tgt.id, '中立');
+    tgt.affinity = Math.max(tgt.affinity, -10);
+    const recalled = disbandExpeditionsBetween(mySect.id, tgt.id);
+    addLog(state.year, 'sect', `【化干戈为玉帛】${mySect.name}${p.role}${p.name}出使${tgt.name}，${payMsg}重归中立，双方 ${recalled} 支在途攻城军团已立刻撤回！`);
+    saveToStorage();
+    return { ok: true, accepted: true, msg: `【${tgt.name}】已接受和议（${payMsg}）！两宗重归【中立】，双方在途攻城军团已全数撤回！` };
+  }
+
+  function proposeSectAlliance(targetSectId) {
+    const p = state.player;
+    if (!p.alive || !p.sectId || (p.role !== '掌门' && p.role !== '太上长老' && p.role !== '长老')) {
+      return { ok: false, msg: '仅掌门、太上长老或长老可出使缔盟！' };
+    }
+    const mySect = getSect(p.sectId);
+    const tgt = getSect(targetSectId);
+    if (!mySect || !tgt || !tgt.alive || tgt.id === mySect.id) return { ok: false, msg: '目标宗门无效。' };
+    const rel = getSectRelation(mySect.id, tgt.id);
+    if (rel === '同盟' || isVassalOrSuzerain(mySect.id, tgt.id)) return { ok: false, msg: '两宗已是同盟或藩属宗主关系。' };
+    if (rel === '血仇' || mySect.annihilationWarWith === tgt.id) return { ok: false, msg: '两宗正处血仇交战，须先议和停战方可再谈结盟！' };
+    if (tgt.affinity < 0) return { ok: false, msg: `【${tgt.name}】对你的私交/门派亲密度过低（需 ≥ 0，当前 ${tgt.affinity}），不愿结盟！` };
+    if ((mySect.style === 'righteous' && tgt.style === 'sinister') || (mySect.style === 'sinister' && tgt.style === 'righteous')) {
+      return { ok: false, msg: '正魔两道理念水火不容，难以正式立盟！' };
+    }
+    const leaderTgt = getSectMembers(tgt.id, false).find(m => m.role === '掌门' && !m.isSecludedAncestor);
+    const myPow = getSectConventionalPower(mySect.id);
+    const tgtPow = getSectConventionalPower(tgt.id);
+    const acceptProb = GameUtils.clamp(0.45 + (myPow >= tgtPow * 0.7 ? 0.25 : 0) + (p.realmIndex >= 4 ? 0.12 : 0) + (leaderTgt && getNpcBond(leaderTgt.id) >= 40 ? 0.20 : 0), 0.20, 0.95);
+    if (Math.random() > acceptProb) {
+      return { ok: true, accepted: false, msg: `【${tgt.name}】婉拒结盟，言称需再观贵宗实力与诚意。` };
+    }
+    setSectRelation(mySect.id, tgt.id, '同盟');
+    tgt.affinity = GameUtils.clamp(tgt.affinity + 15, -100, 100);
+    addLog(state.year, 'sect', `【盟约既定】${mySect.name}与${tgt.name}正式缔结攻守同盟！`);
+    saveToStorage();
+    return { ok: true, accepted: true, msg: `祝贺！与【${tgt.name}】正式缔结【同盟】，战时互借通行且可发兵互相协防！` };
+  }
+
+  function breakSectAlliance(targetSectId) {
+    const p = state.player;
+    if (!p.alive || !p.sectId || p.role !== '掌门') return { ok: false, msg: '仅本宗掌门可单方解除同盟契约！' };
+    const mySect = getSect(p.sectId);
+    const tgt = getSect(targetSectId);
+    if (!mySect || !tgt || !tgt.alive) return { ok: false, msg: '目标宗门无效。' };
+    if (getSectRelation(mySect.id, tgt.id) !== '同盟') return { ok: false, msg: '双方并未结盟。' };
+    setSectRelation(mySect.id, tgt.id, '中立');
+    tgt.affinity = GameUtils.clamp((tgt.affinity || 0) - 35, -100, 100);
+    addLog(state.year, 'sect', `【背盟废约】${mySect.name}掌门${p.name}宣布解除与${tgt.name}的同盟盟约（对方好感 -35）！`);
+    saveToStorage();
+    return { ok: true, msg: `已正式解除与【${tgt.name}】的同盟关系（双方好感 -35）。` };
+  }
+
+  function levyVassalGenius(vassalSectId) {
+    const p = state.player;
+    if (!p.alive || !p.sectId || p.role !== '掌门') return { ok: false, msg: '仅宗主国掌门可征调附庸天骄入宗！' };
+    const mySect = getSect(p.sectId);
+    const vas = getSect(vassalSectId);
+    if (!mySect || !vas || !vas.alive || vas.suzerainId !== mySect.id) {
+      return { ok: false, msg: `【${vas ? vas.name : '目标'}】并非本宗附庸国！` };
+    }
+    const cdRem = Math.max(0, 20 - (state.year - (vas.lastLevyYear || -30)));
+    if (cdRem > 0) {
+      return { ok: false, msg: `征调附庸天骄每 20 年仅限 1 次，还需等待 ${cdRem} 年！` };
+    }
+    const members = getSectMembers(mySect.id, true);
+    if (members.length >= GameConfig.SECT_HARD_CAP) {
+      return { ok: false, msg: `本宗人数已达 ${GameConfig.SECT_HARD_CAP} 人硬上限，无法再接收弟子！` };
+    }
+    const candidates = state.npcs.filter(n =>
+      n.sectId === vas.id && !n.isSecludedAncestor && n.role === '弟子' &&
+      n.spiritRoot && (n.spiritRoot.tier === 'tian' || n.spiritRoot.tier === 'yi')
+    ).sort((a, b) => (b.spiritRoot.tier === 'tian' ? 2 : 1) - (a.spiritRoot.tier === 'tian' ? 2 : 1) || a.age - b.age);
+
+    let genius = candidates[0];
+    if (!genius) {
+      const fTier = Math.random() < 0.35 ? 'tian' : 'yi';
+      genius = createNpc({
+        sectId: mySect.id, realmIndex: 0, subStage: GameUtils.randInt(1, 3),
+        age: GameUtils.randInt(15, 22), role: '弟子', forcedRootTier: fTier,
+        regionId: mySect.regionId, tileIndex: mySect.homeTileIndex
+      });
+      registerKnownName(genius);
+      state.npcs.push(genius);
+    } else {
+      if (vas.saintChildId === genius.id) vas.saintChildId = null;
+      genius.sectId = mySect.id;
+      genius.role = '弟子';
+      genius.loyalty = 70;
+      genius.regionId = mySect.regionId;
+      genius.tileIndex = mySect.homeTileIndex;
+    }
+    vas.lastLevyYear = state.year;
+    vas.affinity = GameUtils.clamp((vas.affinity || 0) - 10, -100, 100);
+    rerankSect(mySect.id, true);
+    rebuildSpatialIndex();
+    addBiography(genius, `作为${vas.name}质子天骄被宗主【${mySect.name}】征调拜入山门。`, true);
+    addLog(state.year, 'sect', `【附庸贡才】${mySect.name}从附庸国${vas.name}征调年轻【${genius.spiritRoot.name}】天骄「${genius.name}」入宗栽培！`);
+    saveToStorage();
+    return { ok: true, msg: `已从附庸国【${vas.name}】成功征调【${genius.spiritRoot.subtypeName}】年轻才俊「<b>${genius.name}</b>」拜入本宗！` };
   }
 
   function declareIndependence() {
@@ -4070,6 +4996,16 @@ window.GameEngine = (() => {
 
     const isCrossRegion = sect.regionId !== regionId;
     const hasBridgehead = !isCrossRegion || getSectOwnedTiles(sectId).some(o => o.regionId === regionId);
+    const idlePool = getIdleSectLeaders(sectId);
+    let pickedLeader = leaderId ? idlePool.find(n => n.id === leaderId) : null;
+    if (!pickedLeader && idlePool.length > 0) pickedLeader = idlePool[0];
+    if (!pickedLeader && !withPlayer) return { ok: false, msg: '宗门暂无清醒空闲的得力主将可点将出征！' };
+
+    const leadRealm = withPlayer ? Math.max(state.player.realmIndex || 0, pickedLeader ? pickedLeader.realmIndex : 0) : (pickedLeader ? pickedLeader.realmIndex : 0);
+    if (isCrossRegion && (sect.tier < 2 || leadRealm < 4)) {
+      return { ok: false, msg: '跨洲出兵须宗门阶位 ≥ 2 级（一流大宗）且主将达【化神期】以上！' };
+    }
+
     let route = null;
     if (hasBridgehead) {
       route = findClosestReachableLaunchTile(sectId, regionId, targetTile);
@@ -4087,21 +5023,50 @@ window.GameEngine = (() => {
       return { ok: false, msg };
     }
 
+    const targetRegCfg = getRegionConfig(regionId);
+    const crossTpCost = (targetRegCfg && targetRegCfg.regionTier === 3) ? 150000 : 60000;
     const baseWarCost = 250 * (sect.tier === 3 ? 20 : (sect.tier === 2 ? 5 : 1));
-    const warCost = mission === 'attack' ? (isCrossRegion ? (baseWarCost * 2 + (hasBridgehead ? 0 : 12000)) : baseWarCost) : 0;
+    const warCost = mission === 'attack' ? (isCrossRegion ? (baseWarCost * 2 + (hasBridgehead ? 0 : crossTpCost)) : baseWarCost) : 0;
     if (warCost > 0 && sect.treasury < warCost) {
-      return { ok: false, msg: `宗门底蕴不足 ${GameUtils.formatNumber(warCost)} 灵石${isCrossRegion && !hasBridgehead ? '（含 12,000 跨洲传送大阵底蕴与双倍军费）' : ''}！` };
+      return { ok: false, msg: `宗门底蕴不足 ${GameUtils.formatNumber(warCost)} 灵石${isCrossRegion && !hasBridgehead ? `（含 ${GameUtils.formatNumber(crossTpCost)} 跨洲传送大阵底蕴与双倍军费）` : ''}！` };
     }
 
-    const idlePool = getIdleSectLeaders(sectId);
-    let pickedLeader = leaderId ? idlePool.find(n => n.id === leaderId) : null;
-    if (!pickedLeader && idlePool.length > 0) pickedLeader = idlePool[0];
-    const memberCount = GameUtils.clamp(idlePool.length - (pickedLeader ? 1 : 0), 0, 5);
-    const memberIds = idlePool.filter(n => !pickedLeader || n.id !== pickedLeader.id).slice(0, memberCount).map(n => n.id);
-    if (!pickedLeader && !withPlayer) return { ok: false, msg: '宗门暂无空闲高战力长老/弟子可点将出征！' };
+    // 若是附庸或防卫军团：单次出兵上限控制在本宗清醒活跃战力 50% 内保留留守
+    let candMembers = idlePool.filter(n => !pickedLeader || n.id !== pickedLeader.id);
+    if (mission === 'defend') {
+      const activeTotalPow = getSectConventionalPower(sectId);
+      const leadPow = pickedLeader ? calcCombatPower(pickedLeader) : 0;
+      let runningPow = leadPow;
+      const filtered = [];
+      for (const m of candMembers) {
+        if (filtered.length >= 5) break;
+        const mp = calcCombatPower(m);
+        if (runningPow + mp <= activeTotalPow * 0.50 || filtered.length === 0) {
+          filtered.push(m);
+          runningPow += mp;
+        }
+      }
+      candMembers = filtered;
+    } else {
+      candMembers = candMembers.slice(0, GameUtils.clamp(candMembers.length, 0, 5));
+    }
+    const memberIds = candMembers.map(n => n.id);
 
     if (warCost > 0) sect.treasury -= warCost;
-    if (mission === 'attack' && targetSectId) setSectRelation(sect.id, targetSectId, '血仇');
+    if (mission === 'attack' && targetSectId) {
+      const prevRel = getSectRelation(sect.id, targetSectId);
+      const tgtS = getSect(targetSectId);
+      // 玩家向非血仇之中立/正道宗门主动宣战，扣道心 -15 且正道宗门降好感
+      if (state.player.sectId === sect.id && state.player.role === '掌门' && prevRel !== '血仇' && tgtS && tgtS.style !== 'sinister') {
+        state.player.morality = GameUtils.clamp((state.player.morality || 0) - 15, -100, 100);
+        for (const rs of state.sects) {
+          if (rs.alive && rs.regionId === tgtS.regionId && rs.style === 'righteous' && rs.id !== sect.id) {
+            rs.affinity = GameUtils.clamp((rs.affinity || 0) - 25, -100, 100);
+          }
+        }
+      }
+      setSectRelation(sect.id, targetSectId, '血仇');
+    }
 
     const exp = {
       id: GameUtils.nextId('exp'),
@@ -4113,6 +5078,7 @@ window.GameEngine = (() => {
       currentTile: route.startTile,
       targetTile,
       mission,
+      moveProgress: 0,
       hasPlayer: Boolean(withPlayer),
       isAnnihilation: Boolean(isAnnihilation || (targetSectId && sect.annihilationWarWith === targetSectId)),
       createdYear: state.year
@@ -4124,7 +5090,7 @@ window.GameEngine = (() => {
     const rName = getRegionConfig(regionId).name;
     const leadName = exp.hasPlayer && !exp.leaderId ? state.player.name : (pickedLeader ? pickedLeader.name : state.player.name);
     if (isCrossRegion) {
-      const crossNote = hasBridgehead ? `自桥头堡【${startTileObj ? startTileObj.name : ''}】` : `耗资启动跨洲传送阵空降【${startTileObj ? startTileObj.name : ''}】`;
+      const crossNote = hasBridgehead ? `自桥头堡【${startTileObj ? startTileObj.name : ''}】` : `耗资 ${GameUtils.formatNumber(crossTpCost)} 催动跨洲传送大阵空降【${startTileObj ? startTileObj.name : ''}】`;
       addLog(state.year, 'sect', `【跨洲远征】${sect.name}由「${leadName}」统帅 ${memberIds.length + 1} 人${crossNote}，直指${rName}·【${tTile.name}】！`);
       addChronicle(regionId, `【跨洲远征】${sect.name}兴兵渡界，${crossNote}攻向${rName}·【${tTile.name}】！`);
       return { ok: true, expedition: exp, msg: `${sect.name}军团${crossNote}，正向${rName}·【${tTile.name}】推进！` };
@@ -4179,8 +5145,11 @@ window.GameEngine = (() => {
     if (expA.hasPlayer || expB.hasPlayer) {
       addCombatInsight(10);
       if (winner.hasPlayer && state.player.sectId) {
-        state.player.sectContribution = (state.player.sectContribution || 0) + 60;
-        addLog(state.year, 'player', `【野战军功】${state.player.name}随军大败${lSect ? lSect.name : '敌军'}，记宗门战功 +60 贡献！`);
+        const wSectForC = getSect(state.player.sectId);
+        const fScale = wSectForC ? (wSectForC.tier === 1 ? 0.25 : (wSectForC.tier === 2 ? 0.6 : 1.0)) : 0.25;
+        const fieldContrib = Math.max(5, Math.round(60 * fScale));
+        state.player.sectContribution = (state.player.sectContribution || 0) + fieldContrib;
+        addLog(state.year, 'player', `【野战军功】${state.player.name}随军大败${lSect ? lSect.name : '敌军'}，获宗门战功 +${fieldContrib} 贡献！`);
       }
       if (loser.hasPlayer) applyInjury(state.player, 2);
     }
@@ -4188,8 +5157,8 @@ window.GameEngine = (() => {
     return winner;
   }
 
-  function stepExpeditionsForYear() {
-    if (!state || !Array.isArray(state.expeditions) || state.expeditions.length === 0) return;
+  function stepExpeditionsForYear(options = {}) {
+    if (!state || !Array.isArray(state.expeditions) || state.expeditions.length === 0) return null;
     const activeIds = state.expeditions.map(e => e.id);
     for (const expId of activeIds) {
       const exp = (state.expeditions || []).find(e => e.id === expId);
@@ -4203,37 +5172,58 @@ window.GameEngine = (() => {
       if (!exp.leaderId && exp.memberIds.length === 0 && !exp.hasPlayer) {
         disbandExpedition(exp); continue;
       }
-      if (exp.mission === 'attack' && exp.targetSectId) {
-        const tgtSect = getSect(exp.targetSectId);
-        if (!tgtSect || !tgtSect.alive) { disbandExpedition(exp); continue; }
+      const targetTileObj = getTile(exp.regionId, exp.targetTile);
+      const curOwnerSect = targetTileObj && targetTileObj.owner ? getSect(targetTileObj.owner) : null;
+      if (exp.mission === 'attack') {
+        const tgtSect = curOwnerSect || (exp.targetSectId ? getSect(exp.targetSectId) : null);
+        if (!tgtSect || !tgtSect.alive || tgtSect.id === sect.id || isVassalOrSuzerain(sect.id, tgtSect.id) || getSectRelation(sect.id, tgtSect.id) === '同盟') {
+          addLog(state.year, 'sect', `【停战班师】${sect.name}与目标势力已化干戈或结盟，前线远征军撤回山门。`);
+          disbandExpedition(exp); continue;
+        }
+      }
+
+      // 跨洲军团滞留异洲粮饷实扣
+      if (exp.regionId !== sect.regionId) {
+        const supplyCost = 5000 * (sect.tier || 1);
+        if ((sect.treasury || 0) <= supplyCost) {
+          sect.treasury = 0;
+          addLog(state.year, 'sect', `【断粮溃散】${sect.name}滞留异洲的远征军因国库枯竭无力供饷（需 ${GameUtils.formatNumber(supplyCost)}/年），军团溃散撤回！`);
+          disbandExpedition(exp); continue;
+        }
+        sect.treasury -= supplyCost;
       }
 
       if (exp.currentTile !== exp.targetTile) {
-        const ld = exp.leaderId ? getNpcById(exp.leaderId) : (exp.hasPlayer ? state.player : null);
-        const steps = (ld && ld.realmIndex >= 3) ? 2 : 1;
-        const path = findWarPath(exp.sectId, exp.regionId, exp.currentTile, exp.targetTile);
-        if (!path) {
-          addLog(state.year, 'sect', `【路径阻断回师】${sect.name}军团前往目标途遭第三方领土封锁，无奈撤回山门。`);
-          disbandExpedition(exp); continue;
-        }
-        let defeatedOnMarch = false;
-        const stepCount = Math.min(path.length, steps);
-        for (let st = 0; st < stepCount; st++) {
-          exp.currentTile = path[st];
-          syncExpeditionPositions(exp);
-          const hostileMidTile = (state.expeditions || []).find(other =>
-            other.id !== exp.id && other.regionId === exp.regionId && other.currentTile === exp.currentTile &&
-            getSectRelation(exp.sectId, other.sectId) === '血仇'
-          );
-          if (hostileMidTile) {
-            const clashWin = resolveLegionFieldClash(exp, hostileMidTile);
-            if (clashWin.id !== exp.id) defeatedOnMarch = true;
-            break;
+        const medRealm = getExpeditionMedianRealm(exp);
+        const speed = getMarchStepsPerYearByRealm(medRealm);
+        exp.moveProgress = (exp.moveProgress || 0) + speed;
+        const steps = Math.floor(exp.moveProgress);
+        exp.moveProgress -= steps;
+
+        if (steps > 0) {
+          const path = findWarPath(exp.sectId, exp.regionId, exp.currentTile, exp.targetTile);
+          if (!path) {
+            addLog(state.year, 'sect', `【路径阻断回师】${sect.name}军团前往目标途遭第三方领土封锁，无奈撤回山门。`);
+            disbandExpedition(exp); continue;
           }
+          let defeatedOnMarch = false;
+          const stepCount = Math.min(path.length, steps);
+          for (let st = 0; st < stepCount; st++) {
+            exp.currentTile = path[st];
+            syncExpeditionPositions(exp);
+            const hostileMidTile = (state.expeditions || []).find(other =>
+              other.id !== exp.id && other.regionId === exp.regionId && other.currentTile === exp.currentTile &&
+              getSectRelation(exp.sectId, other.sectId) === '血仇'
+            );
+            if (hostileMidTile) {
+              const clashWin = resolveLegionFieldClash(exp, hostileMidTile);
+              if (clashWin.id !== exp.id) defeatedOnMarch = true;
+              break;
+            }
+          }
+          if (defeatedOnMarch) continue;
         }
-        if (defeatedOnMarch) continue;
       } else {
-        // 驻留或已抵目标格时也检测一次同格敌军遭遇战
         const hostileSameTile = (state.expeditions || []).find(other =>
           other.id !== exp.id && other.regionId === exp.regionId && other.currentTile === exp.currentTile &&
           getSectRelation(exp.sectId, other.sectId) === '血仇'
@@ -4254,19 +5244,35 @@ window.GameEngine = (() => {
         } else {
           const tile = getTile(exp.regionId, exp.targetTile);
           const defSect = tile && tile.owner ? getSect(tile.owner) : (exp.targetSectId ? getSect(exp.targetSectId) : null);
-          if (!defSect || !defSect.alive || defSect.id === sect.id) {
+          if (!defSect || !defSect.alive || defSect.id === sect.id || isVassalOrSuzerain(sect.id, defSect.id) || getSectRelation(sect.id, defSect.id) === '同盟') {
             disbandExpedition(exp); continue;
           }
           const defLegions = (state.expeditions || []).filter(o => o.regionId === exp.regionId && o.currentTile === exp.targetTile && o.sectId === defSect.id);
-          const defBoost = defLegions.reduce((sum, d) => sum + getExpeditionPower(d), 0);
           const legionAtkPower = getExpeditionPower(exp);
           const wasEnemyHome = exp.regionId === defSect.regionId && exp.targetTile === defSect.homeTileIndex;
-          const res = executeSectWar(sect, defSect, exp.regionId, exp.targetTile, exp.hasPlayer ? 0.15 : 0, legionAtkPower, defBoost);
+          const localPhy = getLocalPhysicalDefenseBreakdown(exp.regionId, exp.targetTile, defSect.id);
+          const isPlayerDefLeader = Boolean(state.player.alive && state.player.sectId === defSect.id && state.player.role === '掌门');
+          const isLastDefTile = getSectOwnedTiles(defSect.id).length <= 1;
+
+          // 玩家宗门绝境称臣弹窗（兵临城下且战力比 >= 1.8 或仅余最后1格山门）
+          if (isPlayerDefLeader && !exp.playerSurrenderOffered && !options.skipSeclusionChecks && !defSect.suzerainId && !sect.suzerainId &&
+              (legionAtkPower >= localPhy.totalPower * 1.80 || isLastDefTile)) {
+            exp.playerSurrenderOffered = true;
+            return {
+              desperateSiegeEvent: {
+                expId: exp.id, atkSect: sect, defSect, regionId: exp.regionId, targetTile: exp.targetTile,
+                atkPow: legionAtkPower, defPow: localPhy.totalPower, isLastTile: isLastDefTile
+              }
+            };
+          }
+
+          const res = executeSectWar(sect, defSect, exp.regionId, exp.targetTile, exp.hasPlayer ? 0.15 : 0, legionAtkPower, 0, exp);
           if (res.win) {
             for (const dl of defLegions) disbandExpedition(dl);
             if (exp.hasPlayer && state.player.sectId === sect.id) {
               const ruinedOrHome = !defSect.alive || wasEnemyHome;
-              const warContrib = ruinedOrHome ? 300 : 120;
+              const wScale = sect.tier === 1 ? 0.25 : (sect.tier === 2 ? 0.6 : 1.0);
+              const warContrib = Math.max(5, Math.round((ruinedOrHome ? 300 : 120) * wScale));
               state.player.sectContribution = (state.player.sectContribution || 0) + warContrib;
               if (res.warReport && res.warReport.phase3) res.warReport.phase3.playerContrib = warContrib;
               if (ruinedOrHome && state.player.role === '掌门') {
@@ -4282,6 +5288,30 @@ window.GameEngine = (() => {
         }
       }
     }
+    return null;
+  }
+
+  function resolvePlayerDesperateSiege(ev, surrender) {
+    if (!ev || !state.player.alive) return { ok: false, msg: '状态异常。' };
+    const atkSect = getSect(ev.atkSect.id || ev.atkSectId);
+    const defSect = getSect(ev.defSect.id || ev.defSectId);
+    if (!atkSect || !atkSect.alive || !defSect || !defSect.alive) return { ok: false, msg: '战局已过。' };
+    if (surrender) {
+      const subRes = offerVassalSubmission(atkSect.id, 'stones');
+      if (subRes.ok) {
+        return { ok: true, surrendered: true, title: '忍辱称臣 · 退兵保宗', msg: subRes.msg };
+      }
+      // 若因灭门战底蕴不足以割地或赔款失败，则照常进入死战
+    }
+    const exp = (state.expeditions || []).find(e => e.id === ev.expId);
+    const legionAtkPower = exp ? getExpeditionPower(exp) : ev.atkPow;
+    const res = executeSectWar(atkSect, defSect, ev.regionId, ev.targetTile, exp && exp.hasPlayer ? 0.15 : 0, legionAtkPower, 0, exp || null);
+    if (exp) {
+      if (!res.win) applyExpeditionCasualties(exp, 1);
+      disbandExpedition(exp);
+    }
+    saveToStorage();
+    return { ok: true, surrendered: false, warRes: res };
   }
 
   function playerDispatchExpedition(regionId, targetTileIndex, leaderNpcId = null, withPlayer = false, mission = 'attack') {
@@ -4488,7 +5518,84 @@ window.GameEngine = (() => {
     return bonus;
   }
 
-  function executeSectWar(atkSect, defSect, regionId, targetTileIndex, vanguardBonus = 0, legionAtkOverride = 0, legionDefBoost = 0) {
+  function getLocalPhysicalDefenseBreakdown(regionId, targetTileIndex, defSectId) {
+    const defSect = getSect(defSectId);
+    const tile = getTile(regionId, targetTileIndex);
+    const seenIds = new Set();
+    const defenders = [];
+    let rawDefPow = 0;
+
+    if (!defSect || !defSect.alive) return { defenders, rawDefPow: 0, adjSupportPow: 0, allyAssist: 0, arrivedAllies: [], totalPower: 0, defArrayMult: 1.0 };
+
+    const isLastTile = getSectOwnedTiles(defSectId).length <= 1;
+    // ① 目标格物理在场、非闭关/闭死关、非秘境的本宗与盟友守军（按 id 去重）
+    const onTileNpcs = getNpcsAtLocation(regionId, targetTileIndex);
+    for (const n of onTileNpcs) {
+      if (!n || seenIds.has(n.id) || n.status === '秘境中' || n.status === '闭关中') continue;
+      if (n.isSecludedAncestor && !(defSect.tier === 3 && isLastTile)) continue;
+      if (n.sectId === defSectId) {
+        seenIds.add(n.id);
+        defenders.push(n);
+        rawDefPow += calcCombatPower(n);
+      }
+    }
+
+    // ② 已提前抵达目标格的协防军团（含盟友/附庸实派协防军，严格 id 去重杜绝重复计数）
+    let allyAssist = 0;
+    const arrivedAlliesSet = new Set();
+    for (const exp of getExpeditionsAt(regionId, targetTileIndex)) {
+      const expSect = getSect(exp.sectId);
+      if (!expSect || !expSect.alive) continue;
+      const isSelf = exp.sectId === defSectId;
+      const isAllyOrVassal = isVassalOrSuzerain(defSectId, exp.sectId) || getSectRelation(defSectId, exp.sectId) === '同盟';
+      if (!isSelf && !isAllyOrVassal) continue;
+      const eIds = [exp.leaderId, ...(exp.memberIds || [])].filter(Boolean);
+      for (const eid of eIds) {
+        if (seenIds.has(eid)) continue;
+        const m = getNpcById(eid);
+        if (m && !m.isSecludedAncestor && m.status !== '秘境中' && m.status !== '闭关中') {
+          seenIds.add(eid);
+          defenders.push(m);
+          const pw = calcCombatPower(m);
+          if (isSelf) rawDefPow += pw;
+          else {
+            allyAssist += pw;
+            arrivedAlliesSet.add(expSect.name);
+          }
+        }
+      }
+      if (exp.hasPlayer && state.player && state.player.alive && !seenIds.has('player') && state.player.sectId && (isSelf || isAllyOrVassal)) {
+        seenIds.add('player');
+        const pw = calcCombatPower(state.player);
+        if (isSelf) rawDefPow += pw;
+        else { allyAssist += pw; arrivedAlliesSet.add(expSect.name); }
+      }
+    }
+
+    // ③ 距离目标格曼哈顿距离 = 1 的本宗相邻地块上未闭关、未出征的守军（按 0.50 系数紧急支援）
+    const busyExpIds = new Set();
+    for (const exp of (state.expeditions || [])) {
+      if (exp.leaderId) busyExpIds.add(exp.leaderId);
+      for (const mid of (exp.memberIds || [])) busyExpIds.add(mid);
+    }
+    let adjSupportPow = 0;
+    for (const nbIdx of getNeighborIndices(targetTileIndex)) {
+      const nbNpcs = getNpcsAtLocation(regionId, nbIdx);
+      for (const n of nbNpcs) {
+        if (!n || seenIds.has(n.id) || n.sectId !== defSectId) continue;
+        if (n.isSecludedAncestor || n.status === '秘境中' || n.status === '闭关中' || busyExpIds.has(n.id)) continue;
+        seenIds.add(n.id);
+        defenders.push(n);
+        adjSupportPow += Math.round(calcCombatPower(n) * 0.50);
+      }
+    }
+
+    const defArrayMult = getTileArrayMultiplier(tile, defSect);
+    const totalPower = Math.round((rawDefPow + adjSupportPow + allyAssist) * defArrayMult);
+    return { defenders, rawDefPow, adjSupportPow, allyAssist, arrivedAllies: Array.from(arrivedAlliesSet), totalPower, defArrayMult };
+  }
+
+  function executeSectWar(atkSect, defSect, regionId, targetTileIndex, vanguardBonus = 0, legionAtkOverride = 0, legionDefBoost = 0, atkExp = null) {
     const isAnnihilation = atkSect.annihilationWarWith === defSect.id || defSect.annihilationWarWith === atkSect.id;
     const warCost = legionAtkOverride > 0 ? 0 : 250 * (atkSect.tier === 3 ? 20 : (atkSect.tier === 2 ? 5 : 1));
     if (warCost > 0) atkSect.treasury = Math.max(0, atkSect.treasury - warCost);
@@ -4509,18 +5616,45 @@ window.GameEngine = (() => {
     const defOwned = getSectOwnedTiles(defSect.id);
     const isLastTile = defOwned.length <= 1;
 
-    const atkFighters = getSectMembers(atkSect.id, true).filter(m => !m.isSecludedAncestor && m.status !== '秘境中');
-    const defFighters = getSectMembers(defSect.id, true).filter(m => m.status !== '秘境中' && (!m.isSecludedAncestor || (defSect.tier === 3 && isLastTile)));
-
+    // 局部物理战场：灭门最后 1 格危机时，唤醒太上老祖与闭关修士强行破关护宗
     let ancestorWoke = false;
-    if (defSect.tier === 3 && isLastTile) {
-      const anc = defFighters.find(m => m.isSecludedAncestor);
-      if (anc) {
-        anc.status = '正常';
-        ancestorWoke = true;
-        addChronicle(regionId, `【老祖出关】${defSect.name}危在旦夕，太上老祖「${anc.name}」破关护宗！`);
+    if (isLastTile) {
+      const defAll = getSectMembers(defSect.id, false);
+      for (const m of defAll) {
+        if (m.status === '闭关中') {
+          m.status = '正常';
+          m.seclusionTimer = 0;
+          m._tempCombatMult = 0.80;
+          m._forcedBreakSeclusion = true;
+          m.regionId = defSect.regionId;
+          m.tileIndex = defSect.homeTileIndex;
+        }
       }
+      if (defSect.tier === 3) {
+        const anc = defAll.find(m => m.isSecludedAncestor);
+        if (anc) {
+          anc.status = '正常';
+          anc.regionId = defSect.regionId;
+          anc.tileIndex = defSect.homeTileIndex;
+          ancestorWoke = true;
+          addChronicle(regionId, `【老祖出关】${defSect.name}危在旦夕，太上老祖「${anc.name}」破关护宗！`);
+        }
+      }
+      rebuildSpatialIndex();
     }
+
+    // 攻方：仅计算物理抵达目标格的军团成员
+    let atkFighters = [];
+    if (atkExp) {
+      if (atkExp.hasPlayer && state.player && state.player.alive) atkFighters.push(state.player);
+      if (atkExp.leaderId) { const ld = getNpcById(atkExp.leaderId); if (ld) atkFighters.push(ld); }
+      for (const mId of (atkExp.memberIds || [])) { const m = getNpcById(mId); if (m) atkFighters.push(m); }
+    } else {
+      atkFighters = getSectMembers(atkSect.id, true).filter(m => !m.isSecludedAncestor && m.status !== '秘境中' && m.status !== '闭关中').slice(0, 6);
+    }
+
+    const localDef = getLocalPhysicalDefenseBreakdown(regionId, targetTileIndex, defSect.id);
+    const defFighters = localDef.defenders;
 
     const atkSorted = [...atkFighters].sort((a, b) => b.realmIndex - a.realmIndex || calcCombatPower(b) - calcCombatPower(a));
     const defSorted = [...defFighters].sort((a, b) => b.realmIndex - a.realmIndex || calcCombatPower(b) - calcCombatPower(a));
@@ -4535,12 +5669,12 @@ window.GameEngine = (() => {
     let phaseNote = '';
     let arrayBurnTriggered = false;
     let p2Detail = {
-      atkBase: 0, defBase: 0, allyNames: [], allyAssist: 0, defArrayMult: 1.0,
+      atkBase: 0, defBase: 0, allyNames: localDef.arrivedAllies, allyAssist: localDef.allyAssist, defArrayMult: localDef.defArrayMult,
       atkRoll: 1.0, defRoll: 1.0, atkFinal: 0, defFinal: 0, vanguardBonus, legionDefBoost
     };
 
-    // 第一阶段：顶尖战力鸿沟判定（差 ≥ 2 个大境界触发大能镇压）
-    if (realmGap >= 2) {
+    // 第一阶段：局部战场顶尖战力鸿沟判定（差 ≥ 2 个大境界触发大能镇压）
+    if (realmGap >= 2 && atkTopRep) {
       const burnThreshold = defSect.tier * 1200;
       if (!defSect.arrayShattered && defSect.treasury >= burnThreshold && Math.random() < 0.50) {
         defSect.treasury = Math.floor(defSect.treasury * 0.5);
@@ -4548,52 +5682,49 @@ window.GameEngine = (() => {
         arrayBurnTriggered = true;
         atkWins = false;
         isSuppression = true;
-        const atkTop = [...atkFighters].sort((a, b) => calcCombatPower(b) - calcCombatPower(a))[0];
-        if (atkTop) applyInjury(atkTop, 5);
-        phaseNote = `【大阵玉石俱焚】${defSect.name}面对${atkSect.name}高阶大能镇压，强燃 50% 底蕴引爆护山大阵，重创${atkTop ? atkTop.name : '敌首'} 5 年击退来敌，然大阵已碎！`;
+        applyInjury(atkTopRep, 5);
+        phaseNote = `【大阵玉石俱焚】${defSect.name}面对${atkSect.name}高阶大能镇压，强燃 50% 底蕴引爆护山大阵，重创${atkTopRep.name} 5 年击退来敌，然大阵已碎！`;
       } else {
         atkWins = true;
         isSuppression = true;
-        phaseNote = `【大能镇压】${atkSect.name}出动${GameConfig.REALMS[atkMaxRealm].name}期强者碾压（跨 ≥2 大境界），无视人海直接击溃${defSect.name}！`;
+        phaseNote = `【大能镇压】${atkSect.name}远征军出动${GameConfig.REALMS[atkMaxRealm].name}期强者碾压（跨 ≥2 大境界），当场击溃局部守军！`;
       }
-    } else if (realmGap <= -2) {
+    } else if (realmGap <= -2 && defTopRep) {
       atkWins = false;
       isSuppression = true;
-      phaseNote = `【大能镇压】${defSect.name}${ancestorWoke ? '太上老祖出关' : `${GameConfig.REALMS[defMaxRealm].name}期强者坐镇`}，跨阶镇压击退${atkSect.name}！`;
+      phaseNote = `【大能镇压】防区有${defSect.name}${ancestorWoke ? '太上老祖出关' : `${GameConfig.REALMS[defMaxRealm].name}期强者坐镇`}，跨阶镇压击退${atkSect.name}军团！`;
     } else {
-      // 第二阶段：同档军团消耗战
-      const hadBridgehead = atkSect.regionId === regionId || getSectOwnedTiles(atkSect.id).some(o => o.regionId === regionId);
-      const baseAtkPool = legionAtkOverride > 0
-        ? Math.max(legionAtkOverride, Math.round(getSectConventionalPower(atkSect.id) * 0.55))
-        : getSectConventionalPower(atkSect.id);
-      let atkPower = (baseAtkPool + (isAnnihilation ? getAnnihilationElderBonus(atkSect.id) : 0)) * (1 + vanguardBonus);
-      if (!hadBridgehead) atkPower *= 0.85;
-      let defPower = getSectConventionalPower(defSect.id) + legionDefBoost + (isAnnihilation ? getAnnihilationElderBonus(defSect.id) : 0);
-      if (ancestorWoke) {
-        const anc = defFighters.find(m => m.isSecludedAncestor);
-        if (anc) defPower += calcCombatPower(anc);
-      }
-      let allyAssist = 0;
-      const allyNames = [];
-      for (const s of state.sects) {
-        if (s.alive && s.id !== defSect.id && s.id !== atkSect.id && s.regionId === regionId && (getSectRelation(s.id, defSect.id) === '同盟' || isVassalOrSuzerain(s.id, defSect.id))) {
-          allyAssist += Math.round(getSectConventionalPower(s.id) * 0.40);
-          allyNames.push(s.name);
-        }
-      }
-      const defArrayMult = defSect.arrayShattered ? 1.0 : Number((1.20 + (Math.max(1, defSect.arrayLevel || 1) - 1) * 0.04).toFixed(2));
+      // 第二阶段：局部物理战力对抗（无虚空保底与虚空盟友，按真实到达成员与大阵决胜）
+      const isCrossRegion = atkSect.regionId !== regionId;
+      const hadBridgehead = !isCrossRegion || getSectOwnedTiles(atkSect.id).some(o => o.regionId === regionId);
+      const rawLegionPow = legionAtkOverride > 0
+        ? legionAtkOverride
+        : atkFighters.reduce((acc, m) => acc + calcCombatPower(m), 0);
+      const awayMult = !hadBridgehead ? 0.65 : (isCrossRegion ? 0.85 : 1.0);
+      const atkPower = (rawLegionPow + (isAnnihilation ? Math.round(getAnnihilationElderBonus(atkSect.id) * 0.5) : 0)) * (1 + vanguardBonus) * awayMult;
+      const defPower = localDef.rawDefPow + localDef.adjSupportPow + (isAnnihilation ? Math.round(getAnnihilationElderBonus(defSect.id) * 0.5) : 0);
 
       const atkRoll = GameUtils.randFloat(0.85, 1.15);
       const defRoll = GameUtils.randFloat(0.85, 1.15);
       const atkFinal = Math.round(atkPower * atkRoll);
-      const defFinal = Math.round((defPower + allyAssist) * defArrayMult * defRoll);
+      const defFinal = Math.round((defPower + localDef.allyAssist) * localDef.defArrayMult * defRoll);
       atkWins = atkFinal > defFinal;
       p2Detail = {
-        atkBase: Math.round(atkPower), defBase: Math.round(defPower), allyNames, allyAssist,
-        defArrayMult, atkRoll: Number(atkRoll.toFixed(2)), defRoll: Number(defRoll.toFixed(2)),
-        atkFinal, defFinal, vanguardBonus, legionDefBoost
+        atkBase: Math.round(atkPower), defBase: Math.round(defPower), allyNames: localDef.arrivedAllies, allyAssist: localDef.allyAssist,
+        defArrayMult: localDef.defArrayMult, atkRoll: Number(atkRoll.toFixed(2)), defRoll: Number(defRoll.toFixed(2)),
+        atkFinal, defFinal, vanguardBonus, legionDefBoost: localDef.allyAssist
       };
-      phaseNote = `【军团消耗战${isAnnihilation ? '·灭门血战' : ''}】攻方 ${GameUtils.formatNumber(atkFinal)}${!hadBridgehead ? '(跨洲客场×0.85)' : ''} vs 守方 ${GameUtils.formatNumber(defFinal)}${allyNames.length > 0 ? `（含盟友${allyNames.join('、')}）` : ''}`;
+      const awayTag = !hadBridgehead ? '(无桥头堡客场×0.65)' : (isCrossRegion ? '(异洲客场×0.85)' : '');
+      phaseNote = `【局部物理大会战${isAnnihilation ? '·灭门血战' : ''}】攻方 ${GameUtils.formatNumber(atkFinal)}${awayTag} vs 守方 ${GameUtils.formatNumber(defFinal)}（守军${defFighters.length}人${localDef.arrivedAllies.length > 0 ? `含实到盟友${localDef.arrivedAllies.join('、')}` : ''}·阵×${localDef.defArrayMult}）`;
+    }
+
+    // 强行破关闭关者战后重伤 2 年并清除临时惩罚
+    for (const m of defFighters) {
+      if (m._forcedBreakSeclusion) {
+        delete m._forcedBreakSeclusion;
+        delete m._tempCombatMult;
+        applyInjury(m, 2);
+      }
     }
 
     const winnerSect = atkWins ? atkSect : defSect;
@@ -4626,9 +5757,27 @@ window.GameEngine = (() => {
       let summary = `【宗门攻伐·大捷】${atkSect.name}夺取${rName}·${targetTile.name}！${phaseNote}${fallenTxt}`;
       addLog(state.year, 'sect', summary);
       if (!hadBridgeheadOnWin) {
-        const bhMsg = `【跨洲桥头堡确立】${atkSect.name}跨洲远征一举攻占${rName}·${targetTile.name}，立稳彼岸根基（后续远征免 12,000 传送阵费与客场折损）！`;
+        const bhMsg = `【跨洲桥头堡确立】${atkSect.name}跨洲远征一举攻占${rName}·${targetTile.name}，立稳彼岸根基（后续远征免高额传送阵费与客场折损）！`;
         addLog(state.year, 'sect', bhMsg);
         addChronicle(regionId, bhMsg);
+        if (atkSect.regionId !== regionId) {
+          const nativeSects = state.sects.filter(s => s.alive && s.regionId === regionId && s.id !== atkSect.id);
+          for (const ns of nativeSects) {
+            if (!isVassalOrSuzerain(atkSect.id, ns.id)) {
+              setSectRelation(atkSect.id, ns.id, '血仇');
+            }
+          }
+          for (let i = 0; i < nativeSects.length; i++) {
+            for (let j = i + 1; j < nativeSects.length; j++) {
+              setSectRelation(nativeSects[i].id, nativeSects[j].id, '同盟');
+            }
+          }
+          if (nativeSects.length >= 1) {
+            const pactMsg = `【护洲同盟】${atkSect.name}跨洲攻陷${rName}·${targetTile.name}，震动全洲！本洲诸宗同仇敌忾共结血仇抗敌同盟！`;
+            addLog(state.year, 'sect', pactMsg);
+            addChronicle(regionId, pactMsg);
+          }
+        }
       }
 
       const remainingTiles = getSectOwnedTiles(defSect.id);
@@ -4670,6 +5819,9 @@ window.GameEngine = (() => {
           }
           rebuildSpatialIndex();
           outcomeLabel = `【${defSect.name}】失尽领土彻底覆灭`;
+          if (atkSect.id === state.player.sectId && (state.player.role === '掌门' || state.player.role === '太上长老')) {
+            state.player.deterrence = GameUtils.clamp((state.player.deterrence || 0) + 15, 0, 100);
+          }
           const ruinMsg = `【宗门覆灭】${defSect.name}失尽领土彻底覆灭，残存 ${survivors.length} 名修士流落【散修名录】！`;
           addLog(state.year, 'sect', ruinMsg); addChronicle(regionId, ruinMsg);
           summary += `<br><b>${ruinMsg}</b>`;
@@ -5621,10 +6773,22 @@ window.GameEngine = (() => {
   function resolveSectDraft(draftEvent, accept) {
     const p = state.player;
     const sect = getSect(p.sectId);
+    const isForceBreak = accept === 'force_break';
     if (!accept) {
       if (sect) {
-        sect.affinity = GameUtils.clamp(sect.affinity - 40, -100, 100);
+        const pen = (draftEvent && draftEvent.inSeclusion) ? -25 : -40;
+        sect.affinity = GameUtils.clamp(sect.affinity + pen, -100, 100);
         if (sect.affinity < -30) sect.blacklisted = true;
+      }
+      if (draftEvent && draftEvent.inSeclusion) {
+        let warSummary = '';
+        if (draftEvent.atkSect && draftEvent.defSect && draftEvent.atkSect.alive && draftEvent.defSect.alive && draftEvent.tileIdx >= 0) {
+          const wRes = executeSectWar(draftEvent.atkSect, draftEvent.defSect, draftEvent.atkSect.regionId, draftEvent.tileIdx, 0);
+          warSummary = `<br><b>前线战报：</b>${wRes.summary}`;
+        }
+        addLog(state.year, 'sect', `【闭关未成拒召】${p.name}因行功紧要未能破关驰援，宗门好感 -25，前线照常开战。`);
+        saveToStorage();
+        return { fought: false, title: '闭关未成 · 拒召留守', msg: `你因功法行至紧要关头未能强行破关，宗门虽颇有微词（好感度 <b>-25</b>），但未夺你职位。${warSummary}` };
       }
       if (p.role === '太上长老' || p.role === '长老') { p.role = '弟子'; p.demotedCooldown = 10; }
       else if (p.role !== '掌门') { p.sectId = null; p.role = '散修'; }
@@ -5638,16 +6802,23 @@ window.GameEngine = (() => {
       return { fought: false, title: '抗命拒召 · 宗门寒心', msg: `你临阵退缩拒绝出战，宗门好感度 <b>-40</b>，职位被剥夺（若原为弟子则直接逐出山门）！${warSummary}` };
     }
 
+    if (isForceBreak) p._tempCombatMult = 0.85;
     const battleRes = resolveDuel(p, draftEvent.vanguard, true);
+    if (isForceBreak) {
+      delete p._tempCombatMult;
+      if (p.alive) applyInjury(p, 1);
+    }
+    const tierScale = sect ? (sect.tier === 1 ? 0.25 : (sect.tier === 2 ? 0.60 : 1.0)) : 1.0;
+    const warContrib = Math.max(5, Math.round(100 * tierScale));
     let warBonusMsg = '';
     if (battleRes.outcomeType === 'killed' && battleRes.winner.id === 'player') {
-      const li = handleNpcKilledByPlayer(draftEvent.vanguard);
+      const li = handleNpcKilledByPlayer(draftEvent.vanguard, { isDraftBattle: true });
       const pKey = getPojingKeyForRealm(p.realmIndex);
       p.pills[pKey] = (p.pills[pKey] || 0) + 1;
-      if (p.sectId) p.sectContribution = (p.sectContribution || 0) + 100;
+      if (p.sectId) p.sectContribution = (p.sectContribution || 0) + warContrib;
       addCombatInsight(12);
       battleRes.lootInfo = li;
-      warBonusMsg = `<br>你斩将夺旗大振军威，额外获赏 <b>${GameConfig.PILLS[pKey].name} ×1</b>${p.sectId ? ' 及<b>战功贡献 +100</b>' : ''}！军团士气大振，随你一同开赴前线！`;
+      warBonusMsg = `<br>${isForceBreak ? '你强行破关导致气血小损（战后轻伤 1 年），仍' : '你'}斩将夺旗大振军威，额外获赏 <b>${GameConfig.PILLS[pKey].name} ×1</b>${p.sectId ? ` 及<b>战功贡献 +${warContrib}</b>` : ''}！军团士气大振，随你一同开赴前线！`;
       if (draftEvent.atkSect && draftEvent.defSect && draftEvent.atkSect.alive && draftEvent.defSect.alive && draftEvent.tileIdx >= 0) {
         launchExpedition({ sectId: draftEvent.atkSect.id, targetSectId: draftEvent.defSect.id, regionId: draftEvent.atkSect.regionId, targetTile: draftEvent.tileIdx, mission: 'attack', withPlayer: true });
       }
@@ -5656,6 +6827,7 @@ window.GameEngine = (() => {
       inscribeHallOfFame(p);
     } else {
       addCombatInsight(8);
+      if (isForceBreak) warBonusMsg = '<br>（强行破关行功受损，战后气血震荡重伤 1 年）';
       if (draftEvent.atkSect && draftEvent.defSect && draftEvent.atkSect.alive && draftEvent.defSect.alive && draftEvent.tileIdx >= 0) {
         launchExpedition({ sectId: draftEvent.atkSect.id, targetSectId: draftEvent.defSect.id, regionId: draftEvent.atkSect.regionId, targetTile: draftEvent.tileIdx, mission: 'attack', withPlayer: true });
       }
@@ -5682,10 +6854,12 @@ window.GameEngine = (() => {
       p.spiritStones += reward;
       const pKey = getPojingKeyForRealm(p.realmIndex);
       p.pills[pKey] = (p.pills[pKey] || 0) + 1;
-      if (p.sectId) p.sectContribution = (p.sectContribution || 0) + 60;
+      const tierScale = sect ? (sect.tier === 1 ? 0.25 : (sect.tier === 2 ? 0.60 : 1.0)) : 1.0;
+      const tContrib = Math.max(5, Math.round(60 * tierScale));
+      if (p.sectId) p.sectContribution = (p.sectContribution || 0) + tContrib;
       if (sect) sect.affinity = GameUtils.clamp(sect.affinity + 15, -100, 100);
-      battleRes.aftermath = `大比拔得头筹！宗门赐下 <b>${reward} 灵石</b>、<b>${GameConfig.PILLS[pKey].name} ×1</b>${p.sectId ? ' 与<b>宗门贡献 +60</b>' : ''}，好感度 +15！`;
-      addLog(state.year, 'player', `【宗门大比夺魁】${p.name}击败同门${tourneyEvent.opponent.name}，获赏 ${reward} 灵石、${GameConfig.PILLS[pKey].name} 及贡献 +60！`);
+      battleRes.aftermath = `大比拔得头筹！宗门赐下 <b>${reward} 灵石</b>、<b>${GameConfig.PILLS[pKey].name} ×1</b>${p.sectId ? ` 与<b>宗门贡献 +${tContrib}</b>` : ''}，好感度 +15！`;
+      addLog(state.year, 'player', `【宗门大比夺魁】${p.name}击败同门${tourneyEvent.opponent.name}，获赏 ${reward} 灵石、${GameConfig.PILLS[pKey].name} 及贡献 +${tContrib}！`);
     } else {
       battleRes.aftermath = '虽败犹荣，实战历练感悟仍获 +10 提升。';
     }
@@ -5960,7 +7134,7 @@ window.GameEngine = (() => {
     const outerSet = new Set(outerTiles.map(o => o.tileIndex));
 
     for (const m of allMembers) {
-      if (m.status === '秘境中' || m.status === '远征中' || busyExpIds.has(m.id)) continue;
+      if (m.status === '秘境中' || m.status === '远征中' || m.status === '闭关中' || busyExpIds.has(m.id)) continue;
       if (m.isSecludedAncestor || m.role === '掌门') {
         m.regionId = sect.regionId;
         m.tileIndex = sect.homeTileIndex;
@@ -5973,7 +7147,7 @@ window.GameEngine = (() => {
     if (outerTiles.length === 0) return;
 
     const homeMinKeep = Math.ceil(allMembers.length * 0.40);
-    const idlePool = allMembers.filter(m => !m.isSecludedAncestor && m.role !== '掌门' && m.status !== '秘境中' && m.status !== '远征中' && !busyExpIds.has(m.id));
+    const idlePool = allMembers.filter(m => !m.isSecludedAncestor && m.role !== '掌门' && m.status !== '秘境中' && m.status !== '远征中' && m.status !== '闭关中' && !busyExpIds.has(m.id));
     const atHomePool = idlePool.filter(m => m.regionId === sect.regionId && m.tileIndex === sect.homeTileIndex);
     const awayCount = allMembers.filter(m => m.regionId !== sect.regionId || m.tileIndex !== sect.homeTileIndex).length;
     let maxMovable = Math.max(0, allMembers.length - homeMinKeep - awayCount);
@@ -6021,6 +7195,7 @@ window.GameEngine = (() => {
     if (p.nemesisCooldown > 0) p.nemesisCooldown -= 1;
     if (p.oppressionCooldown > 0) p.oppressionCooldown -= 1;
     if ((p.demotedCooldown || 0) > 0) p.demotedCooldown -= 1;
+    if ((p.realmExclusionYears || 0) > 0) p.realmExclusionYears -= 1;
     if ((p.secretFatigue || 0) > 0) p.secretFatigue = Math.max(0, p.secretFatigue - 1);
     if (p.realmIndex >= 4 && !p.nextTribulationYear) {
       p.nextTribulationYear = state.year + (p.realmIndex >= 6 ? 1000 : 400);
@@ -6080,7 +7255,9 @@ window.GameEngine = (() => {
     let income = GameConfig.ROGUE_INCOME_BY_REALM[p.realmIndex] || 0;
     if (playerSect && playerSect.alive) {
       const econ = getSectEconomyBreakdown(playerSect.id);
-      if (p.role === '掌门') income = econ.leaderDividend;
+      if (econ.memberDividends && econ.memberDividends.player !== undefined) {
+        income = econ.memberDividends.player;
+      } else if (p.role === '掌门') income = econ.leaderDividend;
       else if (p.role === '太上长老') income = econ.grandElderDividendEach;
       else if (p.role === '长老') income = econ.elderDividendEach;
       else if (playerSect.saintChildId === 'player') income = econ.saintDividend;
@@ -6144,12 +7321,13 @@ window.GameEngine = (() => {
         const spouseBonus = aliveSpouses.length > 0 ? Math.min(0.30, 0.15 + (aliveSpouses.length - 1) * 0.04) : 0;
         const regCultMult = upkeepInfo ? upkeepInfo.cultRegionMult : 1.0;
         const saintMult = (playerSect && playerSect.saintChildId === 'player') ? 1.20 : 1.0;
+        const exclMult = (p.realmExclusionYears || 0) > 0 ? 0.80 : 1.0;
         const rawMult = rootCultMult * sectCultMult * gongfaCultMult * (1 + masterBonus + spouseBonus) * regCultMult * caveRentalMult * saintMult;
         const effMult = rawMult <= 5.5 ? rawMult : Math.min(8.0, 5.5 + (rawMult - 5.5) * 0.25);
         const auraMult = (pRegion && pRegion.inDecline) ? 0.65 : 1.0;
         const rogueLowTierMult = (!playerSect && p.realmIndex >= 2 && pRegion && pRegion.regionTier === 1) ? 0.50 : 1.0;
         const baseGain = Math.round(10 * Math.pow(1.20, p.realmIndex));
-        const gain = Math.max(1, Math.round(baseGain * effMult * auraMult * rogueLowTierMult * cultModeEff));
+        const gain = Math.max(1, Math.round(baseGain * effMult * auraMult * rogueLowTierMult * cultModeEff * exclMult));
         const prevSub = p.subStage;
         addPlayerExp(gain);
         if (prevSub < 3 && p.subStage === 3) justHitBottleneck = true;
@@ -6261,7 +7439,8 @@ window.GameEngine = (() => {
       if (!isSpouse && npcSpouse) return;
       if (!isSpouse && !isApprentice && npcApprentices.length > 0) return;
 
-      const estStones = Math.round((80 + npc.realmIndex * 140) * GameConfig.REALMS[npc.realmIndex].priceMult * 0.30);
+      const estStones = Math.max(0, Math.round((npc.spiritStones || 0) * 0.50));
+      npc.spiritStones = Math.max(0, (npc.spiritStones || 0) - estStones);
       p.spiritStones += estStones;
       let bestItem = null;
       if (npc.fabao && npc.gongfa) bestItem = npc.fabao.tier >= npc.gongfa.tier ? npc.fabao : npc.gongfa;
@@ -6352,7 +7531,9 @@ window.GameEngine = (() => {
         // 1. 真实钱包收支（仅靠宗门真实分红与市场劳作，绝不凭空印钞；散修底薪为0）
         if (!isRoguePool && sectObj && sectObj.alive && sectEcon && !sectObj.fiscalDeficit) {
           let npcDividend = 0;
-          if (npc.role === '掌门') npcDividend = sectEcon.leaderDividend;
+          if (sectEcon.memberDividends && npc.id in sectEcon.memberDividends) {
+            npcDividend = sectEcon.memberDividends[npc.id];
+          } else if (npc.role === '掌门') npcDividend = sectEcon.leaderDividend;
           else if (npc.role === '太上长老') npcDividend = sectEcon.grandElderDividendEach;
           else if (npc.role === '长老') npcDividend = sectEcon.elderDividendEach;
           else if (sectObj.saintChildId === npc.id) npcDividend = sectEcon.saintDividend;
@@ -6412,7 +7593,7 @@ window.GameEngine = (() => {
                   } else if (sectObj && sectObj.alive) {
                     const v = ensureSectVault(sectObj);
                     v.pills.xisui = (v.pills.xisui || 0) + 1;
-                    npc.sectContribution += getSectExchangeCost('xisui');
+                    npc.sectContribution += getSectExchangeCost(sectObj, 'pill', 'xisui');
                     addLog(state.year, 'secret', `【秘境奇珍】${sectObj.name}${npc.name}自秘境携回「洗髓丹」上缴宗门宝库！`);
                   } else {
                     npc.spiritStones += getXisuiDynamicPrice();
@@ -6431,7 +7612,7 @@ window.GameEngine = (() => {
                   } else if (sectObj && sectObj.alive) {
                     const v = ensureSectVault(sectObj);
                     v.items.push(xItem);
-                    npc.sectContribution += Math.round(getXianItemDynamicPrice() / getSectContribUnitPrice());
+                    npc.sectContribution += getSectExchangeCost(sectObj, 'item', xItem);
                     addLog(state.year, 'secret', `【秘境献宝】${sectObj.name}${npc.name}将秘境所得仙品【${xItem.name}】献入宗门宝库！`);
                   } else {
                     npc.spiritStones += getXianItemDynamicPrice();
@@ -6458,8 +7639,18 @@ window.GameEngine = (() => {
             if (npc.injuredYears <= 0) clearInjury(npc);
           }
 
-          // 散修理性迁徙：筑基期去二三级洲，高阶散修向三级圣洲聚拢
-          if (isRoguePool) {
+          let inSeclusion = npc.status === '闭关中';
+          if (inSeclusion) {
+            npc.seclusionTimer = (npc.seclusionTimer || 1) - 1;
+            if (npc.seclusionTimer <= 0) {
+              npc.seclusionTimer = 0;
+              npc.status = npc.injuredYears > 0 ? '重伤' : '正常';
+              inSeclusion = false;
+            }
+          }
+
+          // 散修理性迁徙：闭关中不游历；筑基期去二三级洲，高阶散修向三级圣洲聚拢
+          if (isRoguePool && !inSeclusion) {
             const needHigherReg = (npc.realmIndex >= 3 && npcReg && npcReg.regionTier < 3) || (npc.realmIndex >= 2 && npcReg && npcReg.regionTier === 1);
             if (needHigherReg && Math.random() < 0.35) {
               const targetMinTier = npc.realmIndex >= 3 ? 3 : 2;
@@ -6481,9 +7672,9 @@ window.GameEngine = (() => {
           const vault = (sectObj && sectObj.alive) ? ensureSectVault(sectObj) : null;
 
           // 第①步：疗伤消道伤优先
-          if ((npc.daoInjury || 0) > 0) {
+          if (!inSeclusion && (npc.daoInjury || 0) > 0) {
             if (npc.realmIndex <= 3) {
-              const wmContrib = getSectExchangeCost('wenmai');
+              const wmContrib = sectObj ? getSectExchangeCost(sectObj, 'pill', 'wenmai') : 999999;
               if (vault && (vault.pills.wenmai || 0) > 0 && (isSectHighRole || npc.sectContribution >= wmContrib)) {
                 vault.pills.wenmai -= 1;
                 if (!isSectHighRole) npc.sectContribution -= wmContrib;
@@ -6493,7 +7684,7 @@ window.GameEngine = (() => {
                 npc.daoInjury = Math.max(0, npc.daoInjury - 1);
               }
             } else {
-              const xsContrib = getSectExchangeCost('xisui');
+              const xsContrib = sectObj ? getSectExchangeCost(sectObj, 'pill', 'xisui') : 999999;
               if (vault && (vault.pills.xisui || 0) > 0 && (isSectHighRole || npc.sectContribution >= xsContrib)) {
                 vault.pills.xisui -= 1;
                 if (!isSectHighRole) npc.sectContribution -= xsContrib;
@@ -6501,25 +7692,19 @@ window.GameEngine = (() => {
               }
             }
           }
-          if (npc.injuredYears > 0) {
+          if (!inSeclusion && npc.injuredYears > 0) {
             const lsCost = Math.round(20 * GameConfig.REALMS[npc.realmIndex].priceMult);
-            const lsContrib = getSectExchangeCost('liaoshang');
-            if (vault && (vault.pills.liaoshang || 0) > 0 && (isSectHighRole || npc.sectContribution >= lsContrib)) {
-              vault.pills.liaoshang -= 1;
-              if (!isSectHighRole) npc.sectContribution -= lsContrib;
-              npc.injuredYears = Math.max(0, npc.injuredYears - 2);
-              if (npc.injuredYears <= 0) clearInjury(npc);
-            } else if (npc.spiritStones >= lsCost) {
+            if (npc.spiritStones >= lsCost) {
               npc.spiritStones -= lsCost;
               npc.injuredYears = Math.max(0, npc.injuredYears - 2);
               if (npc.injuredYears <= 0) clearInjury(npc);
             }
           }
 
-          // 第②步：生计打工（余额不足 3 年维持费时，优先悬赏/杂务赚钱）
+          // 第②步：生计打工（闭关时不打工；余额不足 3 年维持费时，优先悬赏/杂务赚钱）
           let didWorkThisYear = false;
           const workThreshold = Math.max(25, baseUpkeep) * 3;
-          if (npc.spiritStones < workThreshold) {
+          if (!inSeclusion && npc.spiritStones < workThreshold) {
             const earnScale = Math.max(1, GameConfig.REALMS[npc.realmIndex].priceMult * 0.55) * (npcReg ? (npcReg.regionTier === 3 ? 1.5 : (npcReg.regionTier === 2 ? 1.2 : 1.0)) : 1.0);
             if (isRoguePool) {
               npc.spiritStones += Math.round(GameUtils.randInt(40, 100) * earnScale);
@@ -6530,8 +7715,8 @@ window.GameEngine = (() => {
             didWorkThisYear = true;
           }
 
-          // 第③步：购置刚需装备与破境丹
-          if (vault && npc.status === '正常' && isSectHighRole && Math.random() < 0.15) {
+          // 第③步：购置刚需装备与破境丹（闭关时不外出购宝）
+          if (!inSeclusion && vault && npc.status === '正常' && isSectHighRole && Math.random() < 0.15) {
             if (vault.items.length > 0) {
               const matchIdx = vault.items.findIndex(it =>
                 it && isItemElementMatched(npc, it) &&
@@ -6546,7 +7731,7 @@ window.GameEngine = (() => {
               }
             }
           }
-          if (!didWorkThisYear && npc.status === '正常') {
+          if (!inSeclusion && !didWorkThisYear && npc.status === '正常') {
             const desiredTier = npc.realmIndex >= 2 ? 1 : 0;
             const marketGearCost = desiredTier === 1 ? 6000 : 500;
             if ((!npc.gongfa || npc.gongfa.tier < desiredTier) && npc.spiritStones >= marketGearCost) {
@@ -6559,7 +7744,7 @@ window.GameEngine = (() => {
 
             if (npc.subStage >= 2 && npc.pojingCount < 1 && npc.realmIndex < GameConfig.REALMS.length - 1) {
               const pKey = getPojingKeyForRealm(npc.realmIndex);
-              const pContrib = getSectExchangeCost(pKey);
+              const pContrib = sectObj ? getSectExchangeCost(sectObj, 'pill', pKey) : 999999;
               const pPrice = getPillMarketPriceForVault(pKey);
               if (vault && (vault.pills[pKey] || 0) > 0 && (isSectHighRole || npc.sectContribution >= pContrib)) {
                 vault.pills[pKey] -= 1;
@@ -6570,9 +7755,16 @@ window.GameEngine = (() => {
                 npc.pojingCount += 1;
               }
             }
+
+            // 健康、资财充裕（≥ 5 年维持费）且有基础修为者，12%/年择机进入 8~40 年真实闭关
+            if (npc.subStage >= 1 && npc.spiritStones >= Math.max(25, baseUpkeep) * 5 && Math.random() < 0.12) {
+              npc.status = '闭关中';
+              npc.seclusionTimer = GameUtils.randInt(8, 40);
+              inSeclusion = true;
+            }
           }
 
-          // 3. 同步主角版修炼与边际软上限
+          // 3. 同步主角版修炼与边际软上限（含真实闭关 + 师徒/道侣加成）
           if (npc.subStage < 3) {
             const sectHallB = sectObj ? (sectHallCache[sectObj.id] || getSectHallBonuses(sectObj)) : null;
             const arrayCultMult = (sectObj && !sectObj.arrayShattered) ? (1 + ((sectObj.arrayLevel || 1) - 1) * 0.02) : 1.0;
@@ -6590,12 +7782,19 @@ window.GameEngine = (() => {
             const nurtureMult = (sectObj && sectObj.tier >= 2 && npc.spiritRoot && (npc.spiritRoot.tier === 'tian' || npc.spiritRoot.tier === 'yi'))
               ? (sectObj.tier === 3 ? 1.50 : 1.25) : 1.0;
             const saintMult = (sectObj && sectObj.saintChildId === npc.id) ? 1.20 : 1.0;
+            const mId = npc.relations && npc.relations.masterId;
+            const mEnt = mId ? (mId === 'player' ? (p.alive ? p : null) : npcByIdMap[mId]) : null;
+            const npcMasterBonus = (mEnt && mEnt.realmIndex > npc.realmIndex) ? 0.12 : 0;
+            const spIds = npc.relations ? (Array.isArray(npc.relations.spouseIds) && npc.relations.spouseIds.length > 0 ? npc.relations.spouseIds : (npc.relations.spouseId ? [npc.relations.spouseId] : [])) : [];
+            const hasLivingSpouse = spIds.some(sid => sid === 'player' ? p.alive : Boolean(npcByIdMap[sid]));
+            const npcSpouseBonus = hasLivingSpouse ? 0.15 : 0;
+            const seclusionCultMult = inSeclusion ? 1.25 : 1.0;
             const npcBaseGain = Math.round(10 * Math.pow(1.20, npc.realmIndex));
-            const rawMult = rootMult * cultMult * gfMult * nurtureMult * saintMult;
+            const rawMult = rootMult * cultMult * gfMult * nurtureMult * saintMult * (1 + npcMasterBonus + npcSpouseBonus);
             const npcEffMult = rawMult <= 5.5 ? rawMult : Math.min(8.0, 5.5 + (rawMult - 5.5) * 0.25);
             const workPenalty = didWorkThisYear ? 0.35 : 1.0;
             const upkeepPenalty = npcLackedUpkeep ? 0.65 : 1.0;
-            const npcGain = Math.max(1, Math.round(npcBaseGain * npcEffMult * regDeclineMult * sectBrokeMult * rogueLowTierMult * workPenalty * upkeepPenalty));
+            const npcGain = Math.max(1, Math.round(npcBaseGain * npcEffMult * regDeclineMult * sectBrokeMult * rogueLowTierMult * workPenalty * upkeepPenalty * seclusionCultMult));
             npc.exp += npcGain;
             while (npc.subStage < 3) {
               const req = GameConfig.REALMS[npc.realmIndex].expPerSub;
@@ -6624,7 +7823,7 @@ window.GameEngine = (() => {
                   npc.age += Math.round(GameConfig.REALMS[npc.realmIndex].lifespan * 0.15);
                 }
               }
-            } else if (npcReg && npcReg.secretTreasures && (npcReg.secretTreasures.xianItems > 0 || npcReg.secretTreasures.xisuiPills > 0) && Math.random() < 0.08) {
+            } else if (!inSeclusion && npcReg && npcReg.secretTreasures && (npcReg.secretTreasures.xianItems > 0 || npcReg.secretTreasures.xisuiPills > 0) && Math.random() < 0.08) {
               npc.status = '秘境中'; npc.realmTimer = 1; npc.tileIndex = getRegionConfig(npc.regionId).secret.idx;
             }
           } else if (npc.realmIndex < GameConfig.REALMS.length - 1 && npc.injuredYears === 0) {
@@ -6639,12 +7838,13 @@ window.GameEngine = (() => {
 
             const pKey = getPojingKeyForRealm(npc.realmIndex);
             const hasPersonalPill = npc.pojingCount > 0;
-            const hasVaultPill = Boolean(!hasPersonalPill && vault && (vault.pills[pKey] || 0) > 0 && (isSectHighRole || npc.sectContribution >= getSectExchangeCost(pKey)));
+            const pContribCost = sectObj ? getSectExchangeCost(sectObj, 'pill', pKey) : 999999;
+            const hasVaultPill = Boolean(!hasPersonalPill && vault && (vault.pills[pKey] || 0) > 0 && (isSectHighRole || npc.sectContribution >= pContribCost));
             const hasPill = hasPersonalPill || hasVaultPill;
             const daoLocked = (npc.daoInjury || 0) >= 3;
             const effRate = daoLocked ? 0 : Math.min(0.95, Math.max(0, natRate) + xianProtectBonus + (hasPill ? 0.20 : 0));
 
-            const canRationalDelve = npc.injuredYears === 0 && !((npc.daoInjury || 0) > 0 && npc.realmIndex <= 3 && npc.spiritStones >= 1800);
+            const canRationalDelve = !inSeclusion && npc.injuredYears === 0 && !((npc.daoInjury || 0) > 0 && npc.realmIndex <= 3 && npc.spiritStones >= 1800);
             if (effRate <= 0) {
               if ((npc.daoInjury || 0) > 0 && npc.realmIndex >= 4 && npc.age > npc.lifespan * 0.35) {
                 npc.age += Math.round(GameConfig.REALMS[npc.realmIndex].lifespan * 0.008 * npc.daoInjury);
@@ -6660,10 +7860,16 @@ window.GameEngine = (() => {
                 npc.pojingCount -= 1;
               } else if (hasVaultPill) {
                 vault.pills[pKey] -= 1;
-                if (!isSectHighRole) npc.sectContribution -= getSectExchangeCost(pKey);
+                if (!isSectHighRole) npc.sectContribution -= pContribCost;
               }
               if (Math.random() < effRate) {
+                const oldKey = getPojingKeyForRealm(npc.realmIndex);
                 npc.realmIndex += 1; npc.subStage = 0; npc.exp = 0; npc.daoInjury = 0; npc.breakPity = 0;
+                const newKey = getPojingKeyForRealm(npc.realmIndex);
+                if (newKey !== oldKey && (npc.pojingCount || 0) > 0) {
+                  npc.spiritStones += Math.round(npc.pojingCount * getPillMarketPriceForVault(oldKey) * 0.50);
+                  npc.pojingCount = 0;
+                }
                 npc.lifespan = GameConfig.REALMS[npc.realmIndex].lifespan;
                 const rName = GameConfig.REALMS[npc.realmIndex].name;
                 addBiography(npc, `闭关破境成功${hasPill ? '（得破境丹相助）' : ''}，晋入【${rName}期】。`, npc.realmIndex >= 3);
@@ -6970,25 +8176,61 @@ window.GameEngine = (() => {
 
       const econ = getSectEconomyBreakdown(sect.id);
       let netKeep = econ.netTreasuryDelta;
-      // 附庸宗门进贡（25% 净盈余上贡宗主并维持同盟；战力反超宗主可独立反叛）
-      if (sect.suzerainId) {
+      // 附庸宗门进贡（25% 净盈余上贡宗主并维持同盟；战力反超宗主可独立反叛；支援个人附庸进贡玩家）
+      const sectThreatsCheck = (state.expeditions || []).filter(e =>
+        e.mission === 'attack' && e.sectId !== sect.id &&
+        (e.targetSectId === sect.id || (getTile(e.regionId, e.targetTile) && getTile(e.regionId, e.targetTile).owner === sect.id))
+      );
+      if (sect.suzerainId === 'player') {
+        if (p.alive) {
+          if (netKeep > 0) {
+            const tribute = Math.floor(netKeep * 0.25);
+            netKeep -= tribute;
+            p.spiritStones += tribute;
+            if (tribute > 0 && state.year % 5 === 0) {
+              addLog(state.year, 'sect', `【个人附庸年贡】附庸宗门【${sect.name}】向${p.name}呈上岁贡 ${GameUtils.formatNumber(tribute)} 灵石。`);
+            }
+          }
+        } else {
+          sect.suzerainId = null;
+        }
+      } else if (sect.suzerainId) {
         const suz = getSect(sect.suzerainId);
         if (!suz || !suz.alive) {
           sect.suzerainId = null;
+          sect.underAttackSinceYear = 0;
         } else {
           setSectRelation(sect.id, suz.id, '同盟');
-          if (netKeep > 0) {
+          if (sectThreatsCheck.length > 0) {
+            if (!sect.underAttackSinceYear) sect.underAttackSinceYear = state.year;
+            const suzDefending = (state.expeditions || []).some(e => e.sectId === suz.id && e.mission === 'defend' && e.regionId === sect.regionId);
+            if (suzDefending) {
+              sect.underAttackSinceYear = 0;
+            } else if (state.year - sect.underAttackSinceYear >= 3) {
+              sect.suzerainId = null;
+              sect.underAttackSinceYear = 0;
+              setSectRelation(sect.id, suz.id, '血仇');
+              addLog(state.year, 'sect', `【弃藩自保】${sect.name}遭强敌围攻三载而宗主${suz.name}坐视不救，遂宣布独立并与旧主结为血仇！`);
+              addChronicle(sect.regionId, `【弃藩自立】${sect.name}愤于${suz.name}三载不援，举旗独立！`);
+            }
+          } else {
+            sect.underAttackSinceYear = 0;
+          }
+          if (sect.suzerainId && netKeep > 0) {
             const tribute = Math.floor(netKeep * 0.25);
             netKeep -= tribute;
             suz.treasury = Math.min(50000000, suz.treasury + tribute);
           }
-          if (!sect.isPlayerFounded && sect.id !== p.sectId && getSectConventionalPower(sect.id) > getSectConventionalPower(suz.id) * 1.15 && Math.random() < 0.18) {
+          if (sect.suzerainId && !sect.isPlayerFounded && sect.id !== p.sectId && getSectConventionalPower(sect.id) > getSectConventionalPower(suz.id) * 1.15 && Math.random() < 0.18) {
             sect.suzerainId = null;
+            sect.underAttackSinceYear = 0;
             setSectRelation(sect.id, suz.id, '血仇');
             addLog(state.year, 'sect', `【附庸反叛】${sect.name}羽翼已丰，宣布脱离${suz.name}自立，两宗结为血仇！`);
             addChronicle(sect.regionId, `【附庸独立】${sect.name}战力反超宗主${suz.name}，举旗独立！`);
           }
         }
+      } else {
+        sect.underAttackSinceYear = 0;
       }
       sect.treasury = Math.min(50000000, Math.max(0, sect.treasury + netKeep));
       sect.fiscalDeficit = Boolean(econ.fiscalDeficit);
@@ -6996,9 +8238,9 @@ window.GameEngine = (() => {
         addLog(state.year, 'sect', `【宗门赤字】${sect.name}护山大阵与高阶奉养入不敷出，弟子供奉减半且修炼增益暂失！`);
       }
 
-      // 贮宝堂年度自动采购（高于安全线且有净盈余时按动态上限补货，严禁无中生有仙品/洗髓丹）
+      // 贮宝堂年度自动采购（仅限固定价破境/温脉丹；玩家任掌门且未开启自动采购时跳过，彻底杜绝掌门库房乱烧钱）
       const pillCap = getSectVaultPillCap(sect);
-      if (sect.treasury > safeLine && netKeep > 0) {
+      if (sect.treasury > safeLine && netKeep > 0 && (!isPlayerLeadingThisSect || sect.autoRestockVault)) {
         const v = ensureSectVault(sect);
         let budget = Math.min(sect.treasury - safeLine, Math.max(Math.floor(netKeep * 0.45), Math.floor((sect.treasury - safeLine) * 0.22)));
         const tryBuyPill = (pKey) => {
@@ -7013,9 +8255,8 @@ window.GameEngine = (() => {
         };
         if (sect.tier === 1) {
           const rP = Math.random();
-          if (rP < 0.45) tryBuyPill('pojing_low');
-          else if (rP < 0.75) tryBuyPill('wenmai');
-          else tryBuyPill('liaoshang');
+          if (rP < 0.55) tryBuyPill('pojing_low');
+          else tryBuyPill('wenmai');
           if (v.items.length < 10 && Math.random() < 0.35) {
             const itTier = Math.random() < 0.20 ? 1 : 0;
             const eq = Math.random() < 0.5 ? createGongfa(itTier) : createFabao(itTier);
@@ -7025,9 +8266,8 @@ window.GameEngine = (() => {
           }
         } else if (sect.tier === 2) {
           const rP = Math.random();
-          if (rP < 0.45) tryBuyPill('pojing_mid');
-          else if (rP < 0.75) tryBuyPill('wenmai');
-          else tryBuyPill('juling');
+          if (rP < 0.55) tryBuyPill('pojing_mid');
+          else tryBuyPill('wenmai');
           if (v.items.length < 12 && Math.random() < 0.45) {
             const eq = Math.random() < 0.5 ? createGongfa(1) : createFabao(1);
             if (budget >= eq.price && sect.treasury - eq.price >= safeLine) {
@@ -7036,9 +8276,9 @@ window.GameEngine = (() => {
           }
         } else {
           const rP = Math.random();
-          if (rP < 0.35) tryBuyPill('pojing_high');
-          else if (rP < 0.70) tryBuyPill('pojing_supreme');
-          else tryBuyPill('juling');
+          if (rP < 0.45) tryBuyPill('pojing_high');
+          else if (rP < 0.90) tryBuyPill('pojing_supreme');
+          else tryBuyPill('wenmai');
           if (v.items.length < 14 && Math.random() < 0.50) {
             const eq = Math.random() < 0.5 ? createGongfa(1) : createFabao(1);
             if (budget >= eq.price && sect.treasury - eq.price >= safeLine) {
@@ -7048,7 +8288,7 @@ window.GameEngine = (() => {
         }
       }
 
-      // AI 宗门护山大阵重筑与升级（玩家任掌门时由玩家自行决断）
+      // AI 宗门护山大阵与领地守御法阵升级（玩家任掌门时由玩家自行决断）
       if (!isPlayerLeadingThisSect) {
         if (sect.arrayShattered) {
           const repCost = getArrayRepairCost(sect);
@@ -7063,6 +8303,17 @@ window.GameEngine = (() => {
             sect.treasury -= arrCost;
             sect.arrayLevel = (sect.arrayLevel || 1) + 1;
             addLog(state.year, 'sect', `【阵道精进】${sect.name}耗资 ${GameUtils.formatNumber(arrCost)} 将护山大阵升级至 Lv.${sect.arrayLevel}！`);
+          }
+        } else if (sect.treasury > safeLine * 2 && Math.random() < 0.08) {
+          const ownedForArr = getSectOwnedTiles(sect.id).filter(o => o.tileIndex !== sect.homeTileIndex || o.regionId !== sect.regionId);
+          for (const o of ownedForArr) {
+            const aInfo = getTileArrayUpgradeInfo(o.regionId, o.tileIndex);
+            if (aInfo.canUpgrade && sect.treasury - aInfo.cost > safeLine * 1.5) {
+              sect.treasury -= aInfo.cost;
+              o.tile.arrayLevel = aInfo.nextLevel;
+              addLog(state.year, 'sect', `【领地布阵】${sect.name}耗资 ${GameUtils.formatNumber(aInfo.cost)} 为「${o.tile.name}」修筑守御法阵至 Lv.${aInfo.nextLevel}！`);
+              break;
+            }
           }
         }
       }
@@ -7179,11 +8430,8 @@ window.GameEngine = (() => {
       // 宗门外围领地驻守分派（掌门与闭死关老祖驻山门，≥40%留守，其余空闲战力进驻外围领地）
       assignSectGarrisons(sect);
 
-      // AI 军团调度：先检查是否遭敌军压境（优先发兵协防），否则评估扩张讨伐（玩家任掌门时禁绝 AI 主动宣战）
-      const incomingThreats = (state.expeditions || []).filter(e =>
-        e.mission === 'attack' && e.sectId !== sect.id &&
-        (e.targetSectId === sect.id || (getTile(e.regionId, e.targetTile) && getTile(e.regionId, e.targetTile).owner === sect.id))
-      );
+      // AI 军团调度：先检查是否遭敌军压境（优先发兵协防 + 实兵盟友/附庸驰援），否则评估扩张讨伐（玩家任掌门时禁绝 AI 主动宣战）
+      const incomingThreats = sectThreatsCheck;
       if (incomingThreats.length > 0) {
         const threat = incomingThreats[0];
         const hasDefend = (state.expeditions || []).some(e => e.sectId === sect.id && e.mission === 'defend' && e.regionId === threat.regionId && e.targetTile === threat.targetTile);
@@ -7194,6 +8442,24 @@ window.GameEngine = (() => {
             mission: 'defend'
           });
         }
+        // 实兵派遣盟友/宗主/附庸军团驰援（不作弊瞬移；怯战背约则受外交惩罚）
+        for (const ally of state.sects) {
+          if (!ally.alive || ally.id === sect.id || ally.id === threat.sectId) continue;
+          const isLinked = isVassalOrSuzerain(sect.id, ally.id) || getSectRelation(sect.id, ally.id) === '同盟';
+          if (!isLinked || ally.regionId !== threat.regionId) continue;
+          const allyDefending = (state.expeditions || []).some(e => e.sectId === ally.id && e.mission === 'defend' && e.regionId === threat.regionId && e.targetTile === threat.targetTile);
+          if (allyDefending) continue;
+          const isSuzOrVas = isVassalOrSuzerain(sect.id, ally.id);
+          const allyPlayerLead = (ally.id === p.sectId && p.role === '掌门');
+          if (allyPlayerLead) continue;
+          if (isSuzOrVas || (!ally.annihilationWarWith && ally.treasury >= 500)) {
+            launchExpedition({ sectId: ally.id, targetSectId: threat.sectId, regionId: threat.regionId, targetTile: threat.targetTile, mission: 'defend' });
+          } else if (!isSuzOrVas && Math.random() < 0.35) {
+            setSectRelation(sect.id, ally.id, '中立');
+            ally.affinity = GameUtils.clamp((ally.affinity || 0) - 20, -100, 100);
+            addLog(state.year, 'sect', `【盟约背弃】${sect.name}遭${getSect(threat.sectId) ? getSect(threat.sectId).name : '强敌'}压境，盟友${ally.name}坐视不援导致同盟瓦解（亲密 -20）！`);
+          }
+        }
         continue;
       }
 
@@ -7201,7 +8467,8 @@ window.GameEngine = (() => {
 
       const warCost = 250 * (sect.tier === 3 ? 20 : (sect.tier === 2 ? 5 : 1));
       const homeOwnedCount = owned.filter(o => o.regionId === sect.regionId).length;
-      if (homeOwnedCount >= 10 && sect.treasury > 30000 && Math.random() < 0.05) {
+      const topMemberRealm = members.reduce((mx, m) => Math.max(mx, m.realmIndex || 0), 0);
+      if (sect.tier >= 2 && topMemberRealm >= 4 && homeOwnedCount >= 10 && sect.treasury > 30000 && Math.random() < 0.05) {
         const myPow = getSectConventionalPower(sect.id);
         const crossCands = [];
         for (const rCfg of state.regionConfigs) {
@@ -7212,12 +8479,15 @@ window.GameEngine = (() => {
             if (!nt || !nt.owner || nt.owner === sect.id) continue;
             const defSect = getSect(nt.owner);
             if (!defSect || !defSect.alive || isVassalOrSuzerain(sect.id, defSect.id) || getSectRelation(sect.id, defSect.id) === '同盟') continue;
+            const aggrTowardTarget = defSect.id === p.sectId ? Math.max(0, sect.aggressiveness - Math.round((p.deterrence || 0) * 0.35)) : sect.aggressiveness;
+            if (defSect.id === p.sectId && getSectRelation(sect.id, defSect.id) !== '血仇' && aggrTowardTarget < 45) continue;
             if (myPow <= getSectConventionalPower(defSect.id) * 0.95) continue;
             const hasBh = owned.some(o => o.regionId === rCfg.id);
             const route = hasBh
               ? findClosestReachableLaunchTile(sect.id, rCfg.id, tIdx)
               : (findWarPath(sect.id, rCfg.id, rCfg.teleportIdx, tIdx) ? { startTile: rCfg.teleportIdx } : null);
-            const needCost = warCost * 2 + (hasBh ? 0 : 12000);
+            const crossArrayCost = hasBh ? 0 : getCrossRegionCost(rCfg.id, 'array');
+            const needCost = warCost * 2 + crossArrayCost + 10000;
             if (route && sect.treasury >= needCost) {
               crossCands.push({ regionId: rCfg.id, tileIdx: tIdx, defSect });
             }
@@ -7249,7 +8519,8 @@ window.GameEngine = (() => {
             if (sect.tier === 3 && defSect.tier === 1) continue;
             const rel = getSectRelation(sect.id, defSect.id);
             if (rel === '同盟') continue;
-            if ((rel === '血仇' || sect.aggressiveness >= 70) && myPow > getSectConventionalPower(defSect.id) * 0.90) {
+            const effAggr = defSect.id === p.sectId ? Math.max(0, sect.aggressiveness - Math.round((p.deterrence || 0) * 0.35)) : sect.aggressiveness;
+            if ((rel === '血仇' || effAggr >= 70) && myPow > getSectConventionalPower(defSect.id) * 0.90) {
               if (findClosestReachableLaunchTile(sect.id, sect.regionId, nIdx) === null) continue;
               seenTiles.add(nIdx);
               warCandidates.push({ tileIdx: nIdx, defSect });
@@ -7286,7 +8557,82 @@ window.GameEngine = (() => {
     }
 
     // 推进所有格网行军中的宗门军团（遭遇战与攻城结算）
-    stepExpeditionsForYear();
+    const expStepRes = stepExpeditionsForYear(options);
+    const desperateSiegeEvent = expStepRes ? expStepRes.desperateSiegeEvent : null;
+
+    // 高阶散修开宗自立（大洲宗门 < 5 且存在元婴+、灵石≥15000、健康散修时 10% 触发；化神+直建二流大宗）
+    if (Math.random() < 0.10) {
+      const regCounts = {};
+      for (const s of state.sects) if (s.alive) regCounts[s.regionId] = (regCounts[s.regionId] || 0) + 1;
+      const founder = state.rogueNpcs.find(r =>
+        !r.injuredYears && r.status === '正常' && r.realmIndex >= 3 && (r.spiritStones || 0) >= 15000 &&
+        (regCounts[r.regionId] || 0) < 5
+      );
+      if (founder) {
+        const regTiles = getRegionTiles(founder.regionId);
+        const openIdx = regTiles.findIndex(t => (t.type === 'vein' || t.type === 'wild') && !t.owner);
+        if (openIdx >= 0) {
+          const rCfg = getRegionConfig(founder.regionId);
+          const usedNames = new Set(state.sects.map(s => s.name));
+          const newSect = generateSectDefinition({ ...rCfg, sectTier: founder.realmIndex >= 4 ? 2 : 1 }, openIdx, usedNames, state.sects.length);
+          founder.spiritStones -= 12000;
+          newSect.treasury = Math.max(newSect.treasury, 8000);
+          state.sects.push(newSect);
+          regTiles[openIdx].type = 'sect'; regTiles[openIdx].sectId = newSect.id; regTiles[openIdx].name = newSect.name; regTiles[openIdx].owner = newSect.id;
+          state.rogueNpcs = state.rogueNpcs.filter(r => r.id !== founder.id);
+          founder.sectId = newSect.id; founder.role = '掌门'; founder.loyalty = 95;
+          founder.tileIndex = openIdx; founder.formerSectTitle = null;
+          state.npcs.push(founder);
+          for (let k = 0; k < 3; k++) {
+            const d = createNpc({ sectId: newSect.id, realmIndex: 0, subStage: 0, role: '弟子', regionId: rCfg.id, tileIndex: openIdx });
+            registerKnownName(d); state.npcs.push(d);
+          }
+          const fMsg = `【散修开宗】${GameConfig.REALMS[founder.realmIndex].name}期散修大能「${founder.name}」于${rCfg.name}圈地开山，创立【${newSect.name}】（${newSect.tierName}）！`;
+          addBiography(founder, `于${rCfg.name}创立【${newSect.name}】自立门户。`, true);
+          addLog(state.year, 'sect', fMsg);
+          addChronicle(rCfg.id, fMsg);
+        }
+      }
+    }
+
+    // 强横散修夺宗自立（6%/年，每大洲每 50 年冷却，禁止对玩家任掌门宗门下手）
+    if (!state.lastUsurpYearByRegion) state.lastUsurpYearByRegion = {};
+    if (Math.random() < 0.06) {
+      const strongRogues = state.rogueNpcs.filter(r => !r.injuredYears && r.status === '正常' && r.realmIndex >= 3);
+      for (const usurper of strongRogues) {
+        const lastU = state.lastUsurpYearByRegion[usurper.regionId] || -100;
+        if (state.year - lastU < 50) continue;
+        const weakSect = state.sects.find(s => {
+          if (!s.alive || s.regionId !== usurper.regionId || (s.id === p.sectId && p.role === '掌门')) return false;
+          const mems = getSectMembers(s.id, false);
+          const maxR = mems.reduce((mx, m) => Math.max(mx, m.realmIndex), 0);
+          return (usurper.realmIndex >= maxR + 2) || (calcCombatPower(usurper) > getSectConventionalPower(s.id) * 1.35);
+        });
+        if (weakSect) {
+          state.lastUsurpYearByRegion[usurper.regionId] = state.year;
+          const oldLeader = getSectMembers(weakSect.id, false).find(m => m.role === '掌门');
+          if (oldLeader) {
+            if (oldLeader.id === 'player') {
+              p.sectId = null; p.role = '散修';
+            } else {
+              oldLeader.sectId = null; oldLeader.role = '散修'; oldLeader.formerSectTitle = `原${weakSect.name}掌门（遭夺宗）`;
+              state.npcs = state.npcs.filter(n => n.id !== oldLeader.id);
+              state.rogueNpcs.push(oldLeader);
+            }
+          }
+          state.rogueNpcs = state.rogueNpcs.filter(r => r.id !== usurper.id);
+          usurper.sectId = weakSect.id; usurper.role = '掌门'; usurper.loyalty = 95;
+          usurper.tileIndex = weakSect.homeTileIndex;
+          state.npcs.push(usurper);
+          weakSect.affinity = -10;
+          const uMsg = `【夺宗自立】横行散修「${usurper.name}」（${GameConfig.REALMS[usurper.realmIndex].name}）强闯【${weakSect.name}】逐走旧主，鸠占鹊巢自任掌门！`;
+          addBiography(usurper, `以绝强武力夺取【${weakSect.name}】山门自立为掌门。`, true);
+          addLog(state.year, 'sect', uMsg);
+          addChronicle(weakSect.regionId, uMsg);
+          break;
+        }
+      }
+    }
 
     // 宗门新生兜底（当存活宗门 < 8，或任一大洲存活宗门 < 2 且有无主地时，高阶散修重建道统防空心化）
     const aliveSects = state.sects.filter(s => s.alive);
@@ -7358,11 +8704,19 @@ window.GameEngine = (() => {
       for (const hSect of hostileSects) {
         if (Math.random() < exposureProb) {
           hSect.pursuitCooldown = 10;
-          const hPool = state.npcs.filter(n => n.sectId === hSect.id && !n.isSecludedAncestor && n.status !== '秘境中' && (n.injuredYears || 0) === 0);
+          const sameReg = hSect.regionId === p.regionId;
+          const hPool = state.npcs.filter(n =>
+            n.sectId === hSect.id && !n.isSecludedAncestor && n.status !== '秘境中' && n.status !== '闭关中' && (n.injuredYears || 0) === 0 &&
+            (sameReg || n.realmIndex >= 3)
+          );
           const maxHRealm = hPool.reduce((mx, n) => Math.max(mx, n.realmIndex), -1);
           if (hPool.length === 0 || p.realmIndex - maxHRealm >= 2) {
-            p.bounty = (p.bounty || 0) + 20;
-            addLog(state.year, 'player', `【暗中加赏】${hSect.name}见${p.name}修为高绝且暂无合适人手截杀，遂在天机血榜追加悬赏 +20（当前 ${p.bounty}）！`);
+            const bFee = Math.round(500 * GameConfig.REALMS[p.realmIndex].priceMult);
+            if (hSect.treasury >= bFee) {
+              hSect.treasury -= bFee;
+              p.bounty = (p.bounty || 0) + 25;
+              addLog(state.year, 'player', `【耗资加赏】${hSect.name}暂无合适跨洲/同阶战力截杀${p.name}，遂耗资 ${GameUtils.formatNumber(bFee)} 灵石在天机血榜追加悬赏 +25（当前 ${p.bounty}）！`);
+            }
             continue;
           }
           const pursuer = hPool.slice().sort((a, b) => Math.abs(a.realmIndex - p.realmIndex) - Math.abs(b.realmIndex - p.realmIndex))[0];
@@ -7433,14 +8787,17 @@ window.GameEngine = (() => {
         }
       }
 
-      // 私人死敌寻仇
+      // 私人死敌寻仇（低阶不跨洲瞬移：跨洲需元婴 ≥3 方能追踪）
       if (!pursuitEvent && !confrontationEvent && p.alive && p.nemesisCooldown === 0) {
         const nemeses = [...state.npcs, ...state.rogueNpcs].filter(n =>
-          !n.isSecludedAncestor && n.status !== '秘境中' && n.injuredYears === 0 &&
+          !n.isSecludedAncestor && n.status !== '秘境中' && n.status !== '闭关中' && n.injuredYears === 0 &&
+          (n.regionId === p.regionId || n.realmIndex >= 3) &&
           n.relations.enemyIds.includes('player') && n.realmIndex >= p.realmIndex - 1
         );
         if (nemeses.length > 0 && Math.random() < 0.08) {
-          const nemesis = nemeses[GameUtils.randInt(0, nemeses.length - 1)];
+          const sameRegNemeses = nemeses.filter(n => n.regionId === p.regionId);
+          const pickPool = sameRegNemeses.length > 0 ? sameRegNemeses : nemeses;
+          const nemesis = pickPool[GameUtils.randInt(0, pickPool.length - 1)];
           p.nemesisCooldown = getOppressionCooldownLen(p.realmIndex);
           nemesis.regionId = p.regionId; nemesis.tileIndex = p.tileIndex; rebuildSpatialIndex();
           const battleRes = resolveDuel(nemesis, p, true);
@@ -7463,7 +8820,8 @@ window.GameEngine = (() => {
         const pPower = calcCombatPower(p);
         const childSet = new Set(p.childNpcIds || []);
         const canEnforceBounty = (n) => {
-          if (!n || n.isSecludedAncestor || n.status === '秘境中' || (n.injuredYears || 0) > 0) return false;
+          if (!n || n.isSecludedAncestor || n.status === '秘境中' || n.status === '闭关中' || (n.injuredYears || 0) > 0) return false;
+          if (n.regionId !== p.regionId && n.realmIndex < 3) return false;
           if (p.sectId && n.sectId === p.sectId) return false;
           if (isSpouseOf(p, n) || isKinOrMentorBetween(p, n) || childSet.has(n.id)) return false;
           if (getNpcBond(n.id) >= 40) return false;
@@ -7544,7 +8902,7 @@ window.GameEngine = (() => {
           }
           rebuildSpatialIndex();
           p.oppressionCooldown = getOppressionCooldownLen(p.realmIndex);
-          draftEvent = { ...pendingDraftWar, enemySect, vanguard };
+          draftEvent = { ...pendingDraftWar, enemySect, vanguard, inSeclusion: activityMode === 'seclusion' };
         }
         // 2. 宗门大比（弟子登台斗法，长老/太上/核心客卿/掌门则为主持演法）
         else if (p.sectId && state.year >= p.nextTournamentYear && (state.difficultyMode === 'ruthless' || Math.random() < 0.25)) {
@@ -7575,8 +8933,9 @@ window.GameEngine = (() => {
           const playerPow = calcCombatPower(p);
           const localEvilRogues = state.rogueNpcs.filter(r => r.regionId === p.regionId && (r.morality || 0) <= -35 && !r.injuredYears && r.status !== '秘境中' && calcCombatPower(r) >= playerPow * 0.75);
           const worldEvilRogues = localEvilRogues.length > 0 ? localEvilRogues : state.rogueNpcs.filter(r => (r.morality || 0) <= -35 && !r.injuredYears && r.status !== '秘境中' && calcCombatPower(r) >= playerPow * 0.75);
-          const shouldAmbush = (state.difficultyMode === 'ruthless' && greed >= 35 && Math.random() < 0.08)
-            || (worldEvilRogues.length > 0 && greed >= 20 && Math.random() < 0.04);
+          const detMult = Math.max(0.25, 1 - (p.deterrence || 0) * 0.006);
+          const shouldAmbush = (state.difficultyMode === 'ruthless' && greed >= 35 && Math.random() < 0.08 * detMult)
+            || (worldEvilRogues.length > 0 && greed >= 20 && Math.random() < 0.04 * detMult);
           if (shouldAmbush) {
             p.oppressionCooldown = getOppressionCooldownLen(p.realmIndex);
             let robber;
@@ -7735,6 +9094,7 @@ window.GameEngine = (() => {
 
       const remLifespan = p.lifespan - p.age;
       if (!p.alive) return { interrupted: true, reason: 'dead', pursuitEvent, confrontationEvent, nemesisEvent, bountyEvent, inheritanceEvents };
+      if (desperateSiegeEvent) return { interrupted: true, reason: 'desperate_siege', desperateSiegeEvent, inheritanceEvents };
       if (minorTribulationEvent) return { interrupted: true, reason: 'minor_tribulation', minorTribulationEvent, inheritanceEvents };
       if (ultimatumEvent) return { interrupted: true, reason: 'sect_ultimatum', ultimatumEvent, inheritanceEvents };
       if (confrontationEvent) return { interrupted: true, reason: 'sect_confrontation', confrontationEvent, inheritanceEvents };
@@ -7789,7 +9149,7 @@ window.GameEngine = (() => {
       saveToStorage();
       return {
         title: `${tribName} · 散功避劫`,
-        msg: `你果断散去 <b>${GameUtils.formatNumber(expLoss)}</b> 点体内灵力，瞒过天机感应险险避开${tribName}（保命无虞，但未凝成天劫道痕）。`
+        msg: `你果断散去 <b>${GameUtils.formatNumber(expLoss)}</b> 点体内灵力，瞒过天机感应险险避开${tribName}（保命无虞，但未凝成天地法则道韵）。`
       };
     }
 
@@ -7812,12 +9172,12 @@ window.GameEngine = (() => {
       p.daoMarks = (p.daoMarks || 0) + 1;
       addCombatInsight(choiceIdx === 1 ? 4 : 7);
       p.physique = Number(Math.min(1.50, (p.physique || 1.0) + (choiceIdx === 0 ? 0.02 : 0.01)).toFixed(2));
-      addBiography(p, `傲然渡过${tribName}${useArrayCost > 0 ? '（以避雷大阵护道）' : ''}，天雷淬体凝成【天劫道痕】！`, true);
-      addLog(state.year, 'break', `【渡劫成功】${p.name}成功扛过${tribName}，凝聚天劫道痕（当前 ${p.daoMarks} 枚）！`);
+      addBiography(p, `傲然渡过${tribName}${useArrayCost > 0 ? '（以避雷大阵护道）' : ''}，天雷淬体凝成【天地法则道韵】！`, true);
+      addLog(state.year, 'break', `【渡劫成功】${p.name}成功扛过${tribName}，凝聚天地法则道韵（当前 ${p.daoMarks} 枚）！`);
       saveToStorage();
       return {
         title: `${tribName} · 雷火淬道`,
-        msg: `九霄劫雷轰鸣而落，你${useArrayCost > 0 ? `耗费 <b>${GameUtils.formatNumber(useArrayCost)} 灵石</b>以阵消灾、` : '以肉身神通'}硬生生扛过${tribName}！<br>劫云散去，你凝成 <b>天劫道痕 +1</b>（当前共 <b>${p.daoMarks}</b> 枚），体魄提升至 <b>${p.physique}</b>！`
+        msg: `九霄劫雷轰鸣而落，你${useArrayCost > 0 ? `耗费 <b>${GameUtils.formatNumber(useArrayCost)} 灵石</b>以阵消灾、` : '以肉身神通'}硬生生扛过${tribName}！<br>劫云散去，你凝成 <b>天地法则道韵 +1</b>（当前共 <b>${p.daoMarks}</b> 枚），体魄提升至 <b>${p.physique}</b>！`
       };
     }
 
@@ -7916,96 +9276,121 @@ window.GameEngine = (() => {
 
     const regTiles = getRegionTiles(sect.regionId);
     const rCfg = getRegionConfig(sect.regionId);
-    const wildTiles = [];
-    regTiles.forEach((t, idx) => { if (t.type === 'wild' || t.type === 'vein') wildTiles.push({ idx, tile: t }); });
+    const ownedInReg = getSectOwnedTiles(sect.id).filter(o => o.regionId === sect.regionId);
+    const nearIdxSet = new Set();
+    for (const o of ownedInReg) {
+      nearIdxSet.add(o.tileIndex);
+      for (const nb of getNeighborIndices(o.tileIndex)) nearIdxSet.add(nb);
+    }
+    const patrolTiles = [];
+    for (const idx of nearIdxSet) {
+      const t = regTiles[idx];
+      if (t && !t.fixedNeutral && (t.type === 'wild' || t.type === 'vein' || idx !== sect.homeTileIndex)) {
+        patrolTiles.push({ idx, tile: t });
+      }
+    }
+    if (patrolTiles.length === 0) {
+      regTiles.forEach((t, idx) => { if (t.type === 'wild' || t.type === 'vein') patrolTiles.push({ idx, tile: t }); });
+    }
+
     const enemySects = state.sects.filter(s => s.alive && s.id !== sect.id && s.regionId === sect.regionId && getSectRelation(sect.id, s.id) === '血仇');
     const hallB = getSectHallBonuses(sect);
     const mult = 1 + (hallB.waiwuTaskBonus || 0);
     const myBasePow = Math.max(20, GameConfig.REALMS[p.realmIndex].basePower * (1 + p.subStage * 0.25));
     const claimedIds = new Set((p.activeMissions || []).map(m => m.id));
     const tierBases = sect.tier === 3
-      ? { n1: 60, n2: 50, n3: 40, h1: 150, h2: 115 }
+      ? { n1: 60, n2: 50, n3: 40, h1: 150, h2: 240 }
       : (sect.tier === 2
-        ? { n1: 18, n2: 15, n3: 12, h1: 48, h2: 36 }
-        : { n1: 5, n2: 4, n3: 3, h1: 14, h2: 10 });
+        ? { n1: 18, n2: 15, n3: 12, h1: 48, h2: 80 }
+        : { n1: 5, n2: 4, n3: 3, h1: 14, h2: 26 });
+
+    const getTaskGradeTag = (realmIdx, supreme = false) => {
+      const rLabel = GameConfig.REALMS[realmIdx] ? GameConfig.REALMS[realmIdx].name : '未知';
+      if (supreme) return `[绝危 · 推荐${rLabel}期]`;
+      const tierTxt = realmIdx <= 1 ? '凡阶' : (realmIdx === 2 ? '灵阶' : (realmIdx <= 4 ? '地阶' : (realmIdx <= 6 ? '天阶' : '绝危')));
+      return `[${tierTxt} · 推荐${rLabel}期]`;
+    };
 
     const tasks = [];
-    // 常规委托 1：清剿荒野劫修
-    if (wildTiles.length > 0) {
-      const pick = wildTiles[GameUtils.randInt(0, wildTiles.length - 1)];
+    // 常规委托 1（2项同阶常规之一）：领地及接壤清剿/巡防（收敛至宗门周边1格）
+    if (patrolTiles.length > 0) {
+      const pick = patrolTiles[GameUtils.randInt(0, patrolTiles.length - 1)];
+      const isBandit = Math.random() < 0.55;
       tasks.push({
-        id: GameUtils.nextId('task'), type: 'clear_bandits', isOverTier: false,
-        targetRealmIndex: p.realmIndex, dangerPower: Math.round(myBasePow * 0.95),
-        title: `清剿【${pick.tile.name}】盘踞劫修`,
-        desc: `前往【${rCfg.name} · ${pick.tile.name}】剿灭滋事劫匪。`,
+        id: GameUtils.nextId('task'), type: isBandit ? 'clear_bandits' : 'patrol_border', isOverTier: false,
+        targetRealmIndex: p.realmIndex, dangerPower: Math.round(myBasePow * 0.90),
+        title: `${getTaskGradeTag(p.realmIndex)}${isBandit ? '清剿' : '巡视'}【${pick.tile.name}】${isBandit ? '盘踞劫修' : '护界阵眼'}`,
+        desc: `前往本宗周边【${rCfg.name} · ${pick.tile.name}】${isBandit ? '剿灭滋事劫匪' : '排查窥伺与加固巡防'}。`,
         targetRegionId: sect.regionId, targetTileIndex: pick.idx,
         rewardContrib: Math.round(tierBases.n1 * mult), rewardInsight: 5,
         rewardStones: Math.round(32 * GameConfig.REALMS[p.realmIndex].priceMult),
-        rewardPojing: 0, rewardSuixiShards: 0, claimed: false
+        rewardPojing: 0, rewardSuixiShards: 0, rewardDaoMarks: 0, claimed: false
       });
     }
 
-    // 常规委托 2：巡查护山灵脉/荒野
-    const patrolPick = wildTiles.length > 0 ? wildTiles[GameUtils.randInt(0, wildTiles.length - 1)] : { idx: rCfg.secret.idx, tile: rCfg.secret };
-    tasks.push({
-      id: GameUtils.nextId('task'), type: 'patrol_border', isOverTier: false,
-      targetRealmIndex: p.realmIndex, dangerPower: Math.round(myBasePow * 0.85),
-      title: `巡视【${patrolPick.tile.name}】外围灵脉`,
-      desc: `赶赴【${rCfg.name} · ${patrolPick.tile.name}】排查散修窥伺并加固巡防阵眼。`,
-      targetRegionId: sect.regionId, targetTileIndex: patrolPick.idx,
-      rewardContrib: Math.round(tierBases.n2 * mult), rewardInsight: 4,
-      rewardStones: Math.round(26 * GameConfig.REALMS[p.realmIndex].priceMult),
-      rewardPojing: 0, rewardSuixiShards: 0, claimed: false
-    });
-
-    // 常规委托 3：护送宗门物资前往本洲坊市
+    // 常规委托 2（2项同阶常规之一）：护送灵材至坊市（炼气期>2格配备商队代步）
+    const marketDist = getManhattanDistance(sect.homeTileIndex, rCfg.market.idx);
+    const hasCaravanShuttle = p.realmIndex === 0 && marketDist > 2;
     tasks.push({
       id: GameUtils.nextId('task'), type: 'escort_stones', isOverTier: false,
       targetRealmIndex: p.realmIndex, dangerPower: Math.round(myBasePow * 0.75),
-      title: `护送宗门灵材前往【${rCfg.market.name}】`,
-      desc: `亲赴本洲坊市交割宗门采购灵材，沿途或有宵小觊觎。`,
+      hasCaravanShuttle,
+      title: `${getTaskGradeTag(p.realmIndex)}【商路外务】护送灵材往【${rCfg.market.name}】`,
+      desc: `押运宗门采买灵材赴本洲坊市交割${hasCaravanShuttle ? '（宗门配发跨驿灵兽商车，赶路仅耗 1 年/格）' : ''}。`,
       targetRegionId: sect.regionId, targetTileIndex: rCfg.market.idx,
       rewardContrib: Math.round(tierBases.n3 * mult), rewardInsight: 3,
-      rewardStones: Math.round(25 * GameConfig.REALMS[p.realmIndex].priceMult),
-      rewardPojing: 0, rewardSuixiShards: 0, claimed: false
+      rewardStones: Math.round(28 * GameConfig.REALMS[p.realmIndex].priceMult),
+      rewardPojing: 0, rewardSuixiShards: 0, rewardDaoMarks: 0, claimed: false
     });
 
-    // 高危·越阶委托（1~2 项，目标境界 +1）
+    // 高危·越一阶委托（targetRealmIndex = realmIndex + 1；敌宗巡防选取前线边缘地块）
     const overRealmIdx = Math.min(GameConfig.REALMS.length - 1, p.realmIndex + 1);
     const overPow = Math.round(GameConfig.REALMS[overRealmIdx].basePower * 1.15);
-    const overCount = Math.random() < 0.5 ? 2 : 1;
-    for (let oi = 0; oi < overCount; oi++) {
-      if (oi === 0 && enemySects.length > 0) {
-        const foeSect = enemySects[GameUtils.randInt(0, enemySects.length - 1)];
-        tasks.push({
-          id: GameUtils.nextId('task'), type: 'assassinate_foe', isOverTier: true,
-          targetRealmIndex: overRealmIdx, dangerPower: overPow,
-          title: `【高危·越阶】袭杀敌宗「${foeSect.name}」执事`,
-          desc: `潜赴【${rCfg.name} · ${foeSect.name}】山门外围伏击高阶敌宗巡使（需极高战力或随行同道）。`,
-          targetRegionId: foeSect.regionId, targetTileIndex: foeSect.homeTileIndex,
-          enemySectId: foeSect.id, enemySectName: foeSect.name,
-          rewardContrib: Math.round(tierBases.h1 * mult), rewardInsight: 10,
-          rewardStones: Math.round(70 * GameConfig.REALMS[p.realmIndex].priceMult),
-          rewardPojing: 1, rewardSuixiShards: 1, claimed: false
-        });
-      } else {
-        const pickSecret = wildTiles.length > 0 && oi === 1
-          ? wildTiles[GameUtils.randInt(0, wildTiles.length - 1)]
-          : { idx: rCfg.secret.idx, tile: rCfg.secret };
-        tasks.push({
-          id: GameUtils.nextId('task'), type: 'overtier_hunt', isOverTier: true,
-          targetRealmIndex: overRealmIdx, dangerPower: overPow,
-          title: `【高危·越阶】镇压【${pickSecret.tile.name}】煞渊妖修`,
-          desc: `前往【${rCfg.name} · ${pickSecret.tile.name}】猎杀跨阶妖魔/魔修首领，斩首后携信物回山复命！`,
-          targetRegionId: sect.regionId, targetTileIndex: pickSecret.idx,
-          rewardContrib: Math.round(tierBases.h2 * mult), rewardInsight: 9,
-          rewardStones: Math.round(60 * GameConfig.REALMS[p.realmIndex].priceMult),
-          rewardPojing: Math.random() < 0.65 ? 1 : 0, rewardSuixiShards: 1, claimed: false
-        });
-      }
+    if (enemySects.length > 0) {
+      const foeSect = enemySects[GameUtils.randInt(0, enemySects.length - 1)];
+      const foeTiles = getSectOwnedTiles(foeSect.id).filter(o => o.regionId === sect.regionId);
+      const borderTile = foeTiles.find(o => o.tileIndex !== foeSect.homeTileIndex) || foeTiles[0] || { tileIndex: foeSect.homeTileIndex, tile: getTile(foeSect.regionId, foeSect.homeTileIndex) };
+      tasks.push({
+        id: GameUtils.nextId('task'), type: 'assassinate_foe', isOverTier: true,
+        targetRealmIndex: overRealmIdx, dangerPower: overPow,
+        title: `${getTaskGradeTag(overRealmIdx)}袭杀「${foeSect.name}」前哨巡使`,
+        desc: `潜赴血仇敌宗前沿【${rCfg.name} · ${borderTile.tile.name}】伏击敌宗高阶执事。`,
+        targetRegionId: foeSect.regionId, targetTileIndex: borderTile.tileIndex,
+        enemySectId: foeSect.id, enemySectName: foeSect.name,
+        rewardContrib: Math.round(tierBases.h1 * mult), rewardInsight: 10,
+        rewardStones: Math.round(75 * GameConfig.REALMS[p.realmIndex].priceMult),
+        rewardPojing: 1, rewardSuixiShards: 1, rewardDaoMarks: 0, claimed: false
+      });
+    } else {
+      const pickWild = patrolTiles.length > 0 ? patrolTiles[GameUtils.randInt(0, patrolTiles.length - 1)] : { idx: rCfg.secret.idx, tile: rCfg.secret };
+      tasks.push({
+        id: GameUtils.nextId('task'), type: 'overtier_hunt', isOverTier: true,
+        targetRealmIndex: overRealmIdx, dangerPower: overPow,
+        title: `${getTaskGradeTag(overRealmIdx)}镇压【${pickWild.tile.name}】越阶妖首`,
+        desc: `前往【${rCfg.name} · ${pickWild.tile.name}】斩首跨一阶游荡妖魔首领。`,
+        targetRegionId: sect.regionId, targetTileIndex: pickWild.idx,
+        rewardContrib: Math.round(tierBases.h1 * mult), rewardInsight: 9,
+        rewardStones: Math.round(68 * GameConfig.REALMS[p.realmIndex].priceMult),
+        rewardPojing: 1, rewardSuixiShards: 1, rewardDaoMarks: 0, claimed: false
+      });
     }
 
-    state.sectTasks = tasks.filter(t => !claimedIds.has(t.id)).slice(0, 5);
+    // 绝危·越两阶委托（targetRealmIndex = realmIndex + 2；必赏洗髓残片，几率掉天地法则道韵）
+    const supRealmIdx = Math.min(GameConfig.REALMS.length - 1, p.realmIndex + 2);
+    const supPow = Math.round(GameConfig.REALMS[supRealmIdx].basePower * 1.25);
+    const giveDao = p.realmIndex >= 3 && Math.random() < 0.40 ? 1 : 0;
+    tasks.push({
+      id: GameUtils.nextId('task'), type: 'supreme_hunt', isOverTier: true, isSupremeTier: true,
+      targetRealmIndex: supRealmIdx, dangerPower: supPow,
+      title: `${getTaskGradeTag(supRealmIdx, true)}探绝险【${rCfg.secret.name}】猎杀远古煞兽`,
+      desc: `高危绝命委托：深入【${rCfg.name} · ${rCfg.secret.name}】外渊斩杀高出两阶的凶煞古兽，战力不足者切勿轻试！`,
+      targetRegionId: sect.regionId, targetTileIndex: rCfg.secret.idx,
+      rewardContrib: Math.round(tierBases.h2 * mult), rewardInsight: 15,
+      rewardStones: Math.round(140 * GameConfig.REALMS[p.realmIndex].priceMult),
+      rewardPojing: 1, rewardSuixiShards: 1, rewardDaoMarks: giveDao, claimed: false
+    });
+
+    state.sectTasks = tasks.filter(t => !claimedIds.has(t.id));
     state.lastTaskRefreshYear = state.year;
     return state.sectTasks;
   }
@@ -8119,6 +9504,10 @@ window.GameEngine = (() => {
     if (mission.rewardSuixiShards > 0) {
       p.suixiShards = (p.suixiShards || 0) + mission.rewardSuixiShards;
       extraRewardText += `、<b>洗髓残片 ×${mission.rewardSuixiShards}</b>（现 ${p.suixiShards}/3）`;
+    }
+    if (mission.rewardDaoMarks > 0) {
+      p.daoMarks = (p.daoMarks || 0) + mission.rewardDaoMarks;
+      extraRewardText += `、<b>天地法则道韵 ×${mission.rewardDaoMarks}</b>（现 ${p.daoMarks} 枚）`;
     }
 
     addLog(state.year, 'player', `【任务交割】${p.name}回山交割「${mission.title}」，获贡献 +${mission.rewardContrib}、灵石 +${mission.rewardStones}、宗门亲密 +6！`);
@@ -8610,6 +9999,9 @@ window.GameEngine = (() => {
     p.daoInjury = p.daoInjury || 0;
     p.breakPity = p.breakPity || 0;
     p.secretFatigue = p.secretFatigue || 0;
+    p.deterrence = p.deterrence || 0;
+    p.realmExclusionYears = p.realmExclusionYears || 0;
+    p.retiredFromLeader = Boolean(p.retiredFromLeader);
     p.lastWenmaiYear = p.lastWenmaiYear !== undefined ? p.lastWenmaiYear : -10;
     p.craftThisYear = Boolean(p.craftThisYear);
     p.caveRental = p.caveRental || null;
@@ -8680,6 +10072,7 @@ window.GameEngine = (() => {
     target.recentWarReports = Array.isArray(target.recentWarReports) ? target.recentWarReports : [];
     target.lastDeathReport = target.lastDeathReport || null;
     target.memorialArchive = target.memorialArchive && typeof target.memorialArchive === 'object' ? target.memorialArchive : {};
+    target.lastUsurpYearByRegion = target.lastUsurpYearByRegion && typeof target.lastUsurpYearByRegion === 'object' ? target.lastUsurpYearByRegion : {};
     for (const s of (target.sects || [])) {
       if (s.saintCooldown === undefined) s.saintCooldown = 0;
       if (s.saintChildId === undefined) s.saintChildId = null;
@@ -8687,6 +10080,9 @@ window.GameEngine = (() => {
       if (s.fiscalDeficit === undefined) s.fiscalDeficit = false;
       if (s.suzerainId === undefined) s.suzerainId = null;
       if (s.arrayLevel === undefined) s.arrayLevel = 1;
+      if (s.autoRestockVault === undefined) s.autoRestockVault = false;
+      if (s.underAttackSinceYear === undefined) s.underAttackSinceYear = 0;
+      if (s.lastLevyYear === undefined) s.lastLevyYear = -100;
       if (!s.recruitPolicy) s.recruitPolicy = defaultRecruitPolicy(s.tier || 1);
       ensureSectVault(s);
       s.halls = ensureSectHalls(s.halls);
@@ -8706,6 +10102,8 @@ window.GameEngine = (() => {
       if (n.lastSparYear === undefined) n.lastSparYear = 0;
       if (n.lastTeachYear === undefined) n.lastTeachYear = 0;
       if (n.bounty === undefined) n.bounty = 0;
+      if (n.seclusionTimer === undefined) n.seclusionTimer = 0;
+      if (n.retiredFromLeader === undefined) n.retiredFromLeader = false;
       if (n.ruinedBySectId === undefined) n.ruinedBySectId = null;
       if (typeof n.spiritStones !== 'number') n.spiritStones = Math.round(60 * (GameConfig.REALMS[n.realmIndex || 0] ? GameConfig.REALMS[n.realmIndex || 0].priceMult : 1));
       if (typeof n.sectContribution !== 'number') n.sectContribution = n.sectId ? Math.round((n.realmIndex || 0) * 15) : 0;
@@ -8727,6 +10125,7 @@ window.GameEngine = (() => {
         if (t.type === 'vein' && !t.veinMult) {
           t.veinGrade = 'mid'; t.veinGradeLabel = '中品灵脉'; t.veinMult = 1.0;
         }
+        if (t.arrayLevel === undefined) t.arrayLevel = t.type === 'sect' ? 1 : 0;
       }
     }
     if (target === state) p.peakCombatPower = p.peakCombatPower || calcCombatPower(p);
@@ -8816,21 +10215,24 @@ window.GameEngine = (() => {
   return {
     hooks, rollRegionConfigs, initWorld, getState, rebuildSpatialIndex, migrateSaveState,
     getRegionConfigs, getRegionConfig, getRegionTiles, getTile, getNeighborIndices,
-    getManhattanDistance, getTravelYears, getNpcsAtLocation, isSameLocation, isPlayerAtTianji,
+    getManhattanDistance, getTravelYears, getCrossRegionCost, getNpcsAtLocation, isSameLocation, isPlayerAtTianji,
     getSect, getSectOwnedTiles, getSectTerritoryBonuses, getSectEconomyBreakdown,
     getSectSafeLine, getSectSeatCaps, getArrayUpgradeCost, getArrayRepairCost, upgradeSectArray,
+    getTileArrayUpgradeInfo, upgradeTileArray, getTileArrayMultiplier,
     getTileVeinUpgradeInfo, upgradeTileVein,
     ensureSectHalls, getSectHallBonuses, getHallUpgradeCost, upgradeSectHall, setSectHallRatios, adjustSectHallRatio, proposeSectHallAdjustment,
     ensureSectVault, getSectContribUnitPrice, getSectExchangeCost, setSectRecruitPolicy,
-    getTop3SectAvgTreasury, getXianItemDynamicPrice, getXisuiDynamicPrice, getSectVaultPillCap, leaderRestockSectVault,
+    getTop3SectAvgTreasury, getXianItemDynamicPrice, getXisuiDynamicPrice, getSectVaultPillCap, leaderRestockSectVault, injectPersonalStonesToSect, toggleSectAutoRestock,
     getSectRelation, setSectRelation, getSectConventionalPower, getSectMembers, getSectCapacity, getSectMacroVisibility,
     isVassalOrSuzerain, haveSharedTerritoryRegion, demandVassalSubmission, offerVassalSubmission, declareIndependence,
+    proposeSectPeace, proposeSectAlliance, breakSectAlliance, levyVassalGenius,
     getMilitaryAccessExpiry, buyMilitaryAccess, canUnitPassTile, findWarPath, evaluateWarPlan,
     getExpeditionsAt, getIdleSectLeaders, getExpeditionPower, launchExpedition, playerDispatchExpedition, leavePlayerExpedition, resolveSectUltimatum,
-    checkSectTierPromotion, rewindYears, getAvailableRewindCount,
+    resolveAiSurrenderChoice, resolvePlayerDesperateSiege, computeJointDefenseAtTile,
+    checkSectTierPromotion, abdicateLeadership, rewindYears, getAvailableRewindCount,
     getNpcById, getEntityDisplayName, getNpcMemorial, findNpcMemorialByName, findSectByName, cleanupDeadEntityRefs, checkNpcSocialBarrier, getCallForHelpCandidates, getPlayerMaxSpouses,
     getAllSpouseIds, isSpouseOf, isKinOrMentorBetween,
-    getNpcBond, getGiftCost, giftNpc, giftItemToNpc, talkWithNpc, sparWithNpc, teachDisciple,
+    getNpcBond, getGiftCost, giftNpc, giftItemToNpc, talkWithNpc, sparWithNpc, teachDisciple, seekDaoGuidance, estimateCombatThreat,
     becomeApprentice, takeApprentice, marryNpc, acceptBountyTarget, resolveHaremJealousy, recruitRogueToSect,
     toggleCompanion, getCompanionCombatSummary, doubleCultivateWithSpouse, resolveChildZhuazhou, combineSuixiShards,
     getRootElements, inferItemElement, isItemElementMatched,

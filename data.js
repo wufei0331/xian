@@ -231,8 +231,8 @@ window.GameConfig = (() => {
   const SECRET_LAYERS = [
     { layer: 0, name: '第一层 · 外围', recText: '推荐炼气 / 筑基', minSafeRealm: 0, pojingTier: 'pojing_low', stones: [35, 95], expRange: [45, 95], equipChance: 0.35, equipTiers: [0], pillChance: 0.08, xisuiChance: 0, physiqueChance: 0.25, physiqueGain: 0.02, baseInjuryProb: 0.06, baseDeathProb: 0.0 },
     { layer: 1, name: '第二层 · 内围', recText: '推荐结丹 / 元婴', minSafeRealm: 2, pojingTier: 'pojing_mid', stones: [120, 260], expRange: [260, 520], equipChance: 0.42, equipTiers: [0, 1], pillChance: 0.22, xisuiChance: 0, physiqueChance: 0.40, physiqueGain: 0.03, baseInjuryProb: 0.16, baseDeathProb: 0.02 },
-    { layer: 2, name: '第三层 · 核心', recText: '推荐化神 / 炼虚', minSafeRealm: 4, pojingTier: 'pojing_high', stones: [480, 980], expRange: [1500, 3100], equipChance: 0.50, equipTiers: [1], pillChance: 0.15, xisuiChance: 0.005, physiqueChance: 0.60, physiqueGain: 0.05, baseInjuryProb: 0.22, baseDeathProb: 0.05 },
-    { layer: 3, name: '第四层 · 禁地', recText: '推荐合体 / 大乘', minSafeRealm: 6, pojingTier: 'pojing_supreme', stones: [1500, 3200], expRange: [7500, 14500], equipChance: 0.60, equipTiers: [1], pillChance: 0.25, xisuiChance: 0.01, physiqueChance: 0.80, physiqueGain: 0.08, baseInjuryProb: 0.28, baseDeathProb: 0.10 }
+    { layer: 2, name: '第三层 · 核心', recText: '推荐化神 / 炼虚', minSafeRealm: 4, pojingTier: 'pojing_high', stones: [3000, 8000], expRange: [1500, 3100], equipChance: 0.50, equipTiers: [1], pillChance: 0.15, xisuiChance: 0.005, physiqueChance: 0.60, physiqueGain: 0.05, baseInjuryProb: 0.22, baseDeathProb: 0.05 },
+    { layer: 3, name: '第四层 · 禁地', recText: '推荐合体 / 大乘', minSafeRealm: 6, pojingTier: 'pojing_supreme', stones: [15000, 35000], expRange: [7500, 14500], equipChance: 0.60, equipTiers: [1], pillChance: 0.25, xisuiChance: 0.01, physiqueChance: 0.80, physiqueGain: 0.08, baseInjuryProb: 0.28, baseDeathProb: 0.10 }
   ];
 
   // 散修基础游历收入（零底薪，需靠坊市悬赏/探索/炼丹炼器自食其力）
@@ -347,7 +347,9 @@ window.GameConfig = (() => {
   const BASE_SECT_CAP = 22;
   const INIT_ROGUE_COUNT = 110;
   const ROGUE_TARGET_POP = 240;
-  const TELEPORT_COST = 150;
+  const TELEPORT_COST = 3000;
+  const TELEPORT_COST_BY_TIER = { 1: 3000, 2: 10000, 3: 30000 };
+  const MERCHANT_BOAT_COST_BY_TIER = { 1: 600, 2: 1500, 3: 2500 };
   const FOUND_SECT_COST = 15000;
   const SAVE_KEY = 'xiuxian_sandbox_v6_autosave';
   const MANUAL_SAVE_PREFIX = 'xiuxian_sandbox_v6_slot_';
@@ -360,6 +362,6 @@ window.GameConfig = (() => {
     ROGUE_INCOME_BY_REALM, PILLS, CAVE_TIERS, ITEM_GRADES, FABAO_AFFIXES,
     GONGFA_NAMES, FABAO_NAMES, ADVENTURES, SECLUSION_EVENTS, ELEMENTS, ELEMENT_COLORS, HALL_DEFS,
     MAX_LOGS, MAX_CHRONICLES, MAX_BIO, SECT_HARD_CAP, BASE_SECT_CAP, INIT_ROGUE_COUNT, ROGUE_TARGET_POP,
-    TELEPORT_COST, FOUND_SECT_COST, SAVE_KEY, MANUAL_SAVE_PREFIX, HALL_OF_FAME_KEY
+    TELEPORT_COST, TELEPORT_COST_BY_TIER, MERCHANT_BOAT_COST_BY_TIER, FOUND_SECT_COST, SAVE_KEY, MANUAL_SAVE_PREFIX, HALL_OF_FAME_KEY
   };
 })();
