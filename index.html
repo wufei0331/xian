@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="day">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>凡人流修仙沙盒 · 四大洲问道</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body data-theme="day">
+  <!-- 真实水墨山水长卷画布：非对称峰峦、云海留白、淡红晓日、飞雁与江面水影 -->
+  <div class="shanshui-backdrop" aria-hidden="true">
+    <div class="shanshui-img" id="shanshui-img"></div>
+    <div class="mist-band mist-band-top mist-drift"></div>
+    <div class="mist-band mist-band-bot mist-drift-slow"></div>
+  </div>
+  <canvas id="fx-canvas" aria-hidden="true"></canvas>
+
+  <!-- 开屏：宣纸书卷对开扉页 -->
+  <section class="title-screen" id="title-screen">
+    <div class="title-top-bar" style="display:flex; gap:8px; align-items:center;">
+      <button class="theme-toggle-btn" id="title-font-btn" onclick="GameUI.cycleFontScale()" title="调节界面字号">字·标准</button>
+      <button class="theme-toggle-btn" id="title-theme-btn" onclick="GameUI.toggleTheme()" title="切换昼夜界面"></button>
+    </div>
+    <div class="title-folio">
+      <div class="title-cover-col">
+        <div>
+          <div class="title-ornament-row">
+            <span class="seal-stamp">问道</span>
+            <span class="title-ornament">九州浮沉 · 凡人实录</span>
+          </div>
+          <h1 class="title-main">凡人流修仙沙盒</h1>
+          <div class="title-sub">四大洲问道</div>
+        </div>
+        <div class="title-epigram" id="title-epigram">凡人一念问道心，生死因果自成劫。</div>
+      </div>
+      <div class="title-actions-col">
+        <div class="title-actions-label">启卷入道</div>
+        <div class="title-menu" id="title-menu"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 游戏主界面：宣纸无框三栏 + 手机端 5×5 舆图与底部三区 -->
+  <div class="app-shell" id="app-container" style="display:none;">
+    <header class="app-masthead">
+      <div class="masthead-left">
+        <span class="seal-stamp">问道</span>
+        <span class="masthead-brand">四大洲问道</span>
+        <span class="masthead-year tabular-nums" id="header-year-badge">天元 1 年</span>
+        <span class="masthead-pop tabular-nums" id="world-pop-badge">在世核心修士：--</span>
+      </div>
+      <nav class="masthead-nav" aria-label="主视图切换">
+        <button class="nav-underline-btn active" id="tab-map-btn" onclick="GameUI.switchCenterTab('map')">四大洲舆图</button>
+        <button class="nav-underline-btn" id="tab-rogue-btn" onclick="GameUI.switchCenterTab('rogue')">散修名录</button>
+        <button class="nav-underline-btn" id="tab-chronicle-btn" onclick="GameUI.switchCenterTab('chronicle')">九州编年史</button>
+      </nav>
+      <div class="masthead-right">
+        <button class="btn btn-sm btn-danger pending-event-badge" id="pending-event-badge-btn" onclick="GameUI.reopenPendingEvent()" style="display:none;" title="你有未决重大事件，点击继续抉择">⚠️ 待决事件</button>
+        <button class="btn btn-sm" id="btn-my-sect-tab" onclick="GameUI.switchToPlayerSectTab()" style="display:none;">本宗</button>
+        <button class="btn btn-sm" onclick="GameUI.focusPlayerTile()">定位</button>
+        <button class="btn btn-sm" id="font-scale-btn" onclick="GameUI.cycleFontScale()" title="调节界面字号（标准/偏大/特大）">字·标准</button>
+        <button class="btn btn-sm" onclick="GameUI.openSaveSlotsModal(true)">存档</button>
+        <button class="theme-toggle-btn" id="header-theme-btn" onclick="GameUI.toggleTheme()" title="切换昼夜界面"></button>
+      </div>
+    </header>
+
+    <div class="pending-readonly-banner" id="pending-readonly-banner">
+      <span id="pending-readonly-text">⚠️ 当前有未决重大事件，已切换至【只读巡查模式】（可切洲查探地图/宗门/修士信息，写操作已锁定）。</span>
+      <button class="btn btn-sm btn-danger" onclick="GameUI.reopenPendingEvent()">继续处理事件</button>
+    </div>
+
+    <div class="mobile-player-bar" id="mobile-player-bar"></div>
+    <div class="mobile-center-tabs" id="mobile-center-tabs">
+      <button class="sub-tab-btn active" data-mtab="map" onclick="GameUI.switchCenterTab('map')">舆图</button>
+      <button class="sub-tab-btn" data-mtab="logs" onclick="GameUI.switchCenterTab('logs')">大势</button>
+      <button class="sub-tab-btn" data-mtab="rogue" onclick="GameUI.switchCenterTab('rogue')">散修</button>
+      <button class="sub-tab-btn" data-mtab="chronicle" onclick="GameUI.switchCenterTab('chronicle')">编年</button>
+    </div>
+
+    <div class="sheet-backdrop" id="sheet-backdrop" onclick="GameUI.closeMobileSheets()"></div>
+
+    <div class="app-workspace">
+      <aside class="rail-col" id="left-panel">
+        <div class="panel-body" id="left-panel-body"></div>
+      </aside>
+
+      <main class="center-col" id="center-panel">
+        <div class="center-body" id="center-body">
+          <div id="map-view" style="display:flex; flex-direction:column; gap:10px; flex:1; min-height:0;">
+            <div class="region-tabs" id="region-tabs"></div>
+            <div class="map-grid" id="map-grid"></div>
+            <div class="mobile-tile-strip" id="mobile-tile-strip"></div>
+            <div class="center-log-box">
+              <div class="center-log-header">
+                <div style="display:flex; align-items:center; gap:8px;">
+                  <span class="panel-title">天下大势</span>
+                  <span class="muted-note tabular-nums" id="log-count-badge">0 / 300</span>
+                </div>
+                <div class="log-filters" id="log-filters">
+                  <button class="filter-btn active" id="log-major-btn" onclick="GameUI.toggleLogMajorOnly()" title="开启后默认隐藏路人闭关/突破/补货等琐事，仅展示重要事件">仅看要闻</button>
+                  <button class="filter-btn active" data-filter="all" onclick="GameUI.setLogFilter('all')">全部</button>
+                  <button class="filter-btn" data-filter="break" onclick="GameUI.setLogFilter('break')">突破与陨落</button>
+                  <button class="filter-btn" data-filter="sect" onclick="GameUI.setLogFilter('sect')">宗门与领土</button>
+                  <button class="filter-btn" data-filter="player" onclick="GameUI.setLogFilter('player')">主角相关</button>
+                </div>
+              </div>
+              <div class="log-list" id="log-list"></div>
+            </div>
+          </div>
+          <div id="rogue-view" class="sub-directory" style="display:none;"></div>
+          <div id="chronicle-view" class="sub-directory" style="display:none;"></div>
+        </div>
+      </main>
+
+      <aside class="inspector-col" id="right-panel">
+        <div class="panel-body" id="right-panel-body">
+          <div id="tile-detail-panel"></div>
+        </div>
+      </aside>
+    </div>
+
+    <div class="seclude-popover" id="seclude-popover"></div>
+
+    <nav class="mobile-dock" aria-label="手机底栏操控">
+      <button class="dock-btn" id="dock-left-btn" onclick="GameUI.toggleMobileSheet('rail')">道途 · 我</button>
+      <div class="dock-center">
+        <button class="dock-year" id="dock-year-btn" onclick="GameUI.onPassOneYear()">过 1 年</button>
+        <button class="dock-seclude" id="dock-seclude-btn" onclick="GameUI.toggleSecludePop()">闭关/破境</button>
+      </div>
+      <button class="dock-btn" id="dock-right-btn" onclick="GameUI.toggleMobileSheet('inspector')">宗门 · 地界</button>
+    </nav>
+  </div>
+
+  <!-- 自由创角弹窗 -->
+  <div class="modal-backdrop" id="create-char-modal">
+    <div class="modal-box" style="max-width:520px;">
+      <div class="modal-header">
+        <span class="modal-title">踏入仙途 · 自由创角</span>
+        <button class="modal-close" id="create-close-btn" onclick="GameUI.closeModal('create-char-modal')">×</button>
+      </div>
+      <div class="modal-body" id="create-char-body"></div>
+      <div class="modal-footer" id="create-char-footer"></div>
+    </div>
+  </div>
+
+  <!-- 3 槽位存档管理弹窗 -->
+  <div class="modal-backdrop" id="save-slots-modal">
+    <div class="modal-box" style="max-width:540px;">
+      <div class="modal-header">
+        <span class="modal-title">存档管理（3 个手动槽位）</span>
+        <button class="modal-close" onclick="GameUI.closeModal('save-slots-modal')">×</button>
+      </div>
+      <div class="modal-body" id="save-slots-body"></div>
+      <div class="modal-footer" id="save-slots-footer"></div>
+    </div>
+  </div>
+
+  <!-- NPC 详情（含列传切换、社交与链式历史回退）弹窗 -->
+  <div class="modal-backdrop" id="npc-modal">
+    <div class="modal-box" style="max-width:550px;">
+      <div class="modal-header">
+        <button class="btn btn-sm" id="npc-modal-back" style="display:none;" onclick="GameUI.goBackNpcModal()">← 返回</button>
+        <span class="modal-title" id="npc-modal-title">修士详情</span>
+        <button class="modal-close" onclick="GameUI.closeModal('npc-modal')">×</button>
+      </div>
+      <div class="modal-body" id="npc-modal-body"></div>
+      <div class="modal-footer" id="npc-modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- 储物袋弹窗 -->
+  <div class="modal-backdrop" id="bag-modal">
+    <div class="modal-box" style="max-width:560px;">
+      <div class="modal-header">
+        <span class="modal-title" id="bag-modal-title">储物袋 · 功法与法宝</span>
+        <button class="modal-close" onclick="GameUI.closeModal('bag-modal')">×</button>
+      </div>
+      <div class="modal-body" id="bag-modal-body"></div>
+      <div class="modal-footer" id="bag-modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- 通用事件 / 奇遇 / 秘境 / 战报弹窗 -->
+  <div class="modal-backdrop" id="event-modal">
+    <div class="modal-box" style="max-width:520px;">
+      <div class="modal-header">
+        <button class="btn btn-sm" id="event-modal-back" style="display:none;" onclick="GameUI.goBackEventModal()">← 返回</button>
+        <span class="modal-title" id="event-modal-title">事件提示</span>
+        <button class="modal-close" onclick="GameUI.closeModal('event-modal')">×</button>
+      </div>
+      <div class="modal-body" id="event-modal-body"></div>
+      <div class="modal-footer" id="event-modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- 死亡结算 / 兵解传功轮回弹窗 -->
+  <div class="modal-backdrop" id="gameover-modal">
+    <div class="modal-box" style="max-width:540px;">
+      <div class="modal-header">
+        <span class="modal-title" id="gameover-modal-title">仙途终结</span>
+      </div>
+      <div class="modal-body" id="gameover-modal-body"></div>
+      <div class="modal-footer" id="gameover-modal-footer"></div>
+    </div>
+  </div>
+
+  <input type="file" id="import-save-input" accept=".json" style="display:none;" onchange="GameUI.handleImportFile(event)" />
+
+  <script src="js/data.js"></script>
+  <script src="js/utils.js"></script>
+  <script src="js/engine/core.js"></script>
+  <script src="js/engine/combat.js"></script>
+  <script src="js/engine/sect.js"></script>
+  <script src="js/engine/war.js"></script>
+  <script src="js/engine/social.js"></script>
+  <script src="js/engine/player.js"></script>
+  <script src="js/engine/events.js"></script>
+  <script src="js/engine/world.js"></script>
+  <script src="js/art.js"></script>
+  <script src="js/ui/core.js"></script>
+  <script src="js/ui/panels.js"></script>
+  <script src="js/ui/tile_panel.js"></script>
+  <script src="js/ui/modals.js"></script>
+  <script src="js/ui/actions.js"></script>
+</body>
+</html>
