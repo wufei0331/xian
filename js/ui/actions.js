@@ -38,13 +38,26 @@
     else { UI.openSaveSlotsModal(false); UI.showTitleScreen(); }
   }
 
+  function startNewReincarnation() {
+    UI.closeModal('gameover-modal', true);
+    UI.openCreateCharModal(false);
+  }
+
   // ================= 自由创角 =================
   function confirmCreateChar() {
-    UI.closeModal('create-char-modal');
+    fn.resetModalAndPendingUiState();
     GameEngine.initWorld({ ...ui.draftChar, regionConfigs: ui.draftRegions });
     ui.leftTab = 'main';
     ui.rightTab = 'facility';
     ui.centerTab = 'map';
+    ui.marketSubTab = 'pills';
+    ui.sectSubTab = 'overview';
+    ui.sectMemberSort = 'role';
+    ui.sectMemberFilter = 'all';
+    ui.sectMemberSearch = '';
+    ui.bagFilter = 'all';
+    ui.rankingRegionFilter = 'all';
+    ui.rankingSortBy = 'power';
     ui.tileNpcPage = 1;
     ui.sectPage = 1;
     ui.roguePage = 1;
@@ -59,9 +72,27 @@
   }
 
   function onConfirmHeir(npcId) {
-    UI.closeModal('event-modal');
     const res = GameEngine.reincarnateIntoHeir(npcId);
-    UI.renderAll();
+    if (!res || !res.ok) {
+      fn.resetModalAndPendingUiState();
+      UI.showGameOverModal();
+      fn.showEventModal('兵解传功受阻', `<p>${res && res.msg ? res.msg : '该传人已无法接承衣钵。'}</p>`, '知晓', null, true);
+      return;
+    }
+    fn.resetModalAndPendingUiState();
+    ui.leftTab = 'main';
+    ui.rightTab = 'facility';
+    ui.centerTab = 'map';
+    ui.marketSubTab = 'pills';
+    ui.sectSubTab = 'overview';
+    ui.sectMemberSort = 'role';
+    ui.sectMemberFilter = 'all';
+    ui.sectMemberSearch = '';
+    ui.bagFilter = 'all';
+    ui.tileNpcPage = 1;
+    ui.sectPage = 1;
+    ui.roguePage = 1;
+    fn.enterGameView();
     fn.showEventModal('兵解传功 · 新生启程', `<p>${res.msg}</p>`);
   }
 
@@ -254,6 +285,8 @@
     UI.closeModal('event-modal');
     const res = GameEngine.useXisuiPill(mode);
     UI.renderAll();
+    const bm = document.getElementById('bag-modal');
+    if (bm && bm.classList.contains('open')) UI.openBagModal();
     fn.showEventModal(res.ok ? '逆天改命' : '无法服用', `<p>${res.msg}</p>`);
   }
 
@@ -919,6 +952,8 @@
   function onUseWenmaiPill() {
     const res = GameEngine.useWenmaiPill();
     UI.renderAll();
+    const bm = document.getElementById('bag-modal');
+    if (bm && bm.classList.contains('open')) UI.openBagModal();
     fn.showEventModal(res.ok ? '温脉丹疗伤' : '无法服用', `<p>${res.msg}</p>`);
   }
 
@@ -951,13 +986,17 @@
     const selectedNpcIds = chks.map(c => c.value);
     const playerChk = document.getElementById('dispatch-with-player');
     const includePlayer = Boolean(playerChk && playerChk.checked);
+    const p = GameEngine.getState().player;
+    const totalPow = chks.reduce((sum, c) => sum + Number((c.dataset && c.dataset.power) || 0), 0)
+      + (includePlayer ? GameEngine.calcCombatPower(p) : 0);
+    const totalHead = selectedNpcIds.length + (includePlayer ? 1 : 0);
     const bd = GameEngine.getExpeditionCostBreakdown(sectId, regionId, mission, { selectedNpcIds, includePlayer });
     const box = document.getElementById('dispatch-live-breakdown');
     if (box) {
       const warnInvalid = bd.invalidCrossNames && bd.invalidCrossNames.length > 0
         ? `<div style="color:var(--crimson-text); margin-top:3px;">⚠️ 禁止炼气/筑基跨洲（${bd.invalidCrossNames.join('、')}）</div>`
         : '';
-      box.innerHTML = `出征费用汇总：开拔费 <b>${GameUtils.formatNumber(bd.baseWarCost)}</b> + 跨洲机票 <b>${GameUtils.formatNumber(bd.crossTpCost)}</b>（跨洲 ${bd.crossCount} 人 · 本地 ${bd.localCount} 人）＝ 共需 <b style="color:var(--gold-bright);">${GameUtils.formatNumber(bd.warCost)}</b> 灵石${warnInvalid}`;
+      box.innerHTML = `已选 <b>${totalHead}</b> 人（总战力 <b>${GameUtils.formatNumber(totalPow)}</b>）｜ 开拔 <b>${GameUtils.formatNumber(bd.baseWarCost)}</b> + 机票 <b>${GameUtils.formatNumber(bd.crossTpCost)}</b>（跨洲${bd.crossCount}/本地${bd.localCount}）＝ <b style="color:var(--gold-bright);">${GameUtils.formatNumber(bd.warCost)}</b> 灵石${warnInvalid}`;
     }
     const submitBtn = document.getElementById('dispatch-submit-btn');
     if (submitBtn) {
@@ -1095,9 +1134,95 @@
     fn.showEventModal(res.title || '故人造访', `<p>${res.msg}</p>`);
   }
 
+  function validatePendingEventPayload(pe) {
+    const s = GameEngine.getState();
+    if (!pe || !s || !s.player || !s.player.alive) return false;
+    const pl = pe.payload || {};
+    const player = s.player;
+    switch (pe.type) {
+      case 'adventure':
+        return Boolean(pl.adv && pl.adv.title && Array.isArray(pl.adv.choices));
+      case 'ambush':
+        return Boolean(pl.robberId && GameEngine.getNpcById(pl.robberId));
+      case 'draft': {
+        if (!player.sectId) return false;
+        const pSect = GameEngine.getSect(player.sectId);
+        if (!pSect || !pSect.alive) return false;
+        if (pl.sectId && pl.sectId !== player.sectId) return false;
+        if (pl.atkSectId && pl.defSectId && player.sectId !== pl.atkSectId && player.sectId !== pl.defSectId) return false;
+        return true;
+      }
+      case 'desperate_siege': {
+        const a = GameEngine.getSect(pl.atkSectId);
+        const d = GameEngine.getSect(pl.defSectId);
+        return Boolean(a && a.alive && d && d.alive && (!player.sectId || player.sectId === d.id));
+      }
+      case 'ai_surrender': {
+        const ts = GameEngine.getSect(pl.sectId);
+        return Boolean(ts && ts.alive);
+      }
+      case 'tourney': {
+        if (!player.sectId) return false;
+        const ts = GameEngine.getSect(player.sectId);
+        if (!ts || !ts.alive) return false;
+        if (pl.mode !== 'host' && (!pl.opponentId || !GameEngine.getNpcById(pl.opponentId))) return false;
+        return true;
+      }
+      case 'bounty':
+        return Boolean(pl.hunterId && GameEngine.getNpcById(pl.hunterId));
+      case 'secret_conflict':
+        return Boolean(!pl.visitorId || GameEngine.getNpcById(pl.visitorId));
+      case 'ultimatum': {
+        if (!player.sectId || pl.killerSectId !== player.sectId) return false;
+        const ks = GameEngine.getSect(pl.killerSectId);
+        const vs = GameEngine.getSect(pl.victimSectId);
+        return Boolean(ks && ks.alive && vs && vs.alive);
+      }
+      case 'gate_defense': {
+        const os = GameEngine.getSect(pl.ownSectId || player.sectId);
+        const pur = pl.pursuerId ? GameEngine.getNpcById(pl.pursuerId) : null;
+        if (!os || !os.alive || !pur) return false;
+        if (pl.isHomeGate && player.sectId !== os.id) return false;
+        return true;
+      }
+      case 'proactive_master':
+        return Boolean(pl.masterId && GameEngine.getNpcById(pl.masterId));
+      case 'proactive_apprentice':
+        return Boolean(pl.candidateId && GameEngine.getNpcById(pl.candidateId));
+      case 'npc_visit':
+        return Boolean(pl.npcId && GameEngine.getNpcById(pl.npcId));
+      case 'tribulation':
+        return true;
+      case 'harem_jealousy':
+        return Boolean(pl.spouseAId && pl.spouseBId && GameEngine.getNpcById(pl.spouseAId) && GameEngine.getNpcById(pl.spouseBId));
+      default:
+        return false;
+    }
+  }
+
+  function healExpiredPendingEvent(reasonText) {
+    GameEngine.clearPendingEvent(true);
+    ui.eventModalShowingPending = false;
+    ui.currentEventModalKind = null;
+    ui.modalReturnStack = [];
+    UI.renderAll();
+    fn.showEventModal('待决事件已失效', `<p>${reasonText || '原事件关联宗门或修士已变故（如已脱离原宗、对方已故或战事已结），系统已自动清理并解除只读锁定，可继续正常推演。'}</p>`);
+  }
+
   function reopenPendingEvent() {
     const pe = GameEngine.getPendingEvent ? GameEngine.getPendingEvent() : null;
     if (!pe) { fn.renderPendingEventBanner(); return; }
+    const s = GameEngine.getState();
+    if (s && s.player && !s.player.alive) {
+      GameEngine.clearPendingEvent(true);
+      ui.eventModalShowingPending = false;
+      UI.showGameOverModal();
+      return;
+    }
+    if (!validatePendingEventPayload(pe)) {
+      healExpiredPendingEvent();
+      return;
+    }
     const p = pe.payload || {};
     switch (pe.type) {
       case 'adventure': fn.showAdventureModal(p.adv, p.elapsedYears || null); break;
@@ -1115,7 +1240,11 @@
       case 'npc_visit': fn.showNpcVisitModal(p); break;
       case 'tribulation': fn.showMinorTribulationModal(p); break;
       case 'harem_jealousy': fn.showHaremJealousyModal(p); break;
-      default: GameEngine.clearPendingEvent(); UI.renderAll(); break;
+      default: healExpiredPendingEvent(); return;
+    }
+    const evModalEl = document.getElementById('event-modal');
+    if (!evModalEl || !evModalEl.classList.contains('open')) {
+      healExpiredPendingEvent();
     }
   }
 
@@ -1194,9 +1323,55 @@
     fn.showEventModal(res.ok ? '礼聘入宗成功' : '礼聘受阻', `<p>${res.msg}</p>`);
   }
 
+  function setBagFilter(filter) {
+    ui.bagFilter = filter || 'all';
+    UI.openBagModal();
+  }
+
+  function setMarketSubTab(tab) {
+    ui.marketSubTab = tab || 'pills';
+    fn.renderTileDetail(true);
+  }
+
+  function setSectSubTab(tab) {
+    ui.sectSubTab = tab || 'overview';
+    ui.sectPage = 1;
+    fn.renderTileDetail(true);
+  }
+
+  function setSectMemberSort(sortBy) {
+    ui.sectMemberSort = sortBy || 'role';
+    ui.sectPage = 1;
+    fn.renderTileDetail(false);
+  }
+
+  function setSectMemberFilter(filterKey) {
+    ui.sectMemberFilter = filterKey || 'all';
+    ui.sectPage = 1;
+    fn.renderTileDetail(false);
+  }
+
+  function onSectMemberSearch(val) {
+    ui.sectMemberSearch = val || '';
+    ui.sectPage = 1;
+    if (fn.renderSectMembersOnly) fn.renderSectMembersOnly();
+    else fn.renderTileDetail(false);
+  }
+
   function boot() {
     fn.initTheme();
     fn.initFontScale();
+    document.querySelectorAll('.modal-backdrop').forEach(bd => {
+      bd.addEventListener('click', (e) => {
+        if (e.target !== bd) return;
+        if (bd.id === 'gameover-modal') return;
+        if (bd.id === 'create-char-modal') {
+          const cBtn = document.getElementById('create-close-btn');
+          if (cBtn && cBtn.style.display === 'none') return;
+        }
+        UI.closeModal(bd.id);
+      });
+    });
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
       const openModals = Array.from(document.querySelectorAll('.modal-backdrop.open'));
@@ -1204,13 +1379,17 @@
       openModals.sort((a, b) => (Number(b.style.zIndex || 1000)) - (Number(a.style.zIndex || 1000)));
       const topModal = openModals[0];
       if (topModal.id === 'gameover-modal' && GameEngine.getState() && GameEngine.getState().player && !GameEngine.getState().player.alive) return;
+      if (topModal.id === 'create-char-modal') {
+        const cBtn = document.getElementById('create-close-btn');
+        if (cBtn && cBtn.style.display === 'none') return;
+      }
       UI.closeModal(topModal.id);
     });
     UI.showTitleScreen();
   }
 
 
-  Object.assign(UI, { onContinueAutoSave, onSaveToSlot, onLoadFromSlot, onDeleteSlot, confirmCreateChar, onIntelSearch, onConfirmHeir, onChooseAdventure, onConfirmFoundSect, onEnterSecretRealm, onConfirmSecretLayer, onChooseSecretConflict, onChooseAmbush, onChooseDraft, onChooseTournamentHost, onChooseTribulation, onChooseTournament, onChooseBounty, onChooseXisui, handleStepOutcome, jumpToTile, focusPlayerTile, onChooseChildZhuazhou, onChooseHaremJealousy, onAcceptBounty, onDoubleCultivate, onClaimSectMission, onExecuteSectMission, onTurnInSectMission, onCombineSuixiShards, onAdjustHallRatio, onUpgradeHall, onProposeHall, onGiftItemToNpc, onTalkNpc, onSparNpc, onTeachDisciple, onToggleCompanion, onMoveToTile, onConfirmLeaveExpeditionAndMove, onTeleport, onConfirmLeaveExpeditionAndTeleport, onPassOneYear, onSeclude, onSmartSeclusion, onChallengeSaintChild, onExecuteSectTask, onExchangeContribution, onExchangeContributionToStones, onUpdateRecruitPolicy, onDemandVassal, onOfferVassal, onDeclareIndependence, onBuyMilitaryAccess, onRewindYears, onDonateStonesToSect, onDonateItemToSect, onTakeSectLeadership, onExpeditionClaim, onNaturalBreakthrough, onGiftNpc, onBecomeApprentice, onTakeApprentice, onMarryNpc, onEngageNpc, onResolveAiSurrender, onChooseDesperateSiege, onSeekDao, onProposePeace, onProposeAlliance, onBreakAlliance, onLevyVassalGenius, onUpgradeTileArray, onInjectSectStones, onConfirmInjectSectStones, onToggleSectAutoRestock, onAbdicateLeadership, onExpelDisciple, onBuyIntel, onBuySectIntel, onJoinSect, onLeaveSect, onClaimTile, onSectWar, onBuyPill, onBuyMarketEquip, onEquipFromBag, onUnequip, onSellFromBag, onSellAllBag, onExploreWilderness, onUseWenmaiPill, onRentCave, onCancelCaveRental, onCommissionCraft, onCompleteRogueTask, onUpdateDispatchSelection, onConfirmDispatchExpedition, onRecallExpedition, onConfirmGarrisonTransfer, onChooseGateDefense, onShowWarReportByIdx, onReplayBattleLog, onCloseWarReportModal, onChooseSectUltimatum, onChooseProactiveMaster, onChooseProactiveApprentice, onChooseNpcVisit, reopenPendingEvent, onExportSave, onTriggerImport, handleImportFile, setTileFactionFilter, toggleFactionGroup, toggleExpandFactionGroup, onUpgradeSectArray, onUpgradeTileVein, onRestockSectVault, onRecruitRogue, boot });
+  Object.assign(UI, { onContinueAutoSave, onSaveToSlot, onLoadFromSlot, onDeleteSlot, startNewReincarnation, confirmCreateChar, onIntelSearch, onConfirmHeir, onChooseAdventure, onConfirmFoundSect, onEnterSecretRealm, onConfirmSecretLayer, onChooseSecretConflict, onChooseAmbush, onChooseDraft, onChooseTournamentHost, onChooseTribulation, onChooseTournament, onChooseBounty, onChooseXisui, handleStepOutcome, jumpToTile, focusPlayerTile, onChooseChildZhuazhou, onChooseHaremJealousy, onAcceptBounty, onDoubleCultivate, onClaimSectMission, onExecuteSectMission, onTurnInSectMission, onCombineSuixiShards, onAdjustHallRatio, onUpgradeHall, onProposeHall, onGiftItemToNpc, onTalkNpc, onSparNpc, onTeachDisciple, onToggleCompanion, onMoveToTile, onConfirmLeaveExpeditionAndMove, onTeleport, onConfirmLeaveExpeditionAndTeleport, onPassOneYear, onSeclude, onSmartSeclusion, onChallengeSaintChild, onExecuteSectTask, onExchangeContribution, onExchangeContributionToStones, onUpdateRecruitPolicy, onDemandVassal, onOfferVassal, onDeclareIndependence, onBuyMilitaryAccess, onRewindYears, onDonateStonesToSect, onDonateItemToSect, onTakeSectLeadership, onExpeditionClaim, onNaturalBreakthrough, onGiftNpc, onBecomeApprentice, onTakeApprentice, onMarryNpc, onEngageNpc, onResolveAiSurrender, onChooseDesperateSiege, onSeekDao, onProposePeace, onProposeAlliance, onBreakAlliance, onLevyVassalGenius, onUpgradeTileArray, onInjectSectStones, onConfirmInjectSectStones, onToggleSectAutoRestock, onAbdicateLeadership, onExpelDisciple, onBuyIntel, onBuySectIntel, onJoinSect, onLeaveSect, onClaimTile, onSectWar, onBuyPill, onBuyMarketEquip, onEquipFromBag, onUnequip, onSellFromBag, onSellAllBag, onExploreWilderness, onUseWenmaiPill, onRentCave, onCancelCaveRental, onCommissionCraft, onCompleteRogueTask, onUpdateDispatchSelection, onConfirmDispatchExpedition, onRecallExpedition, onConfirmGarrisonTransfer, onChooseGateDefense, onShowWarReportByIdx, onReplayBattleLog, onCloseWarReportModal, onChooseSectUltimatum, onChooseProactiveMaster, onChooseProactiveApprentice, onChooseNpcVisit, reopenPendingEvent, onExportSave, onTriggerImport, handleImportFile, setBagFilter, setMarketSubTab, setSectSubTab, setSectMemberSort, setSectMemberFilter, onSectMemberSearch, setTileFactionFilter, toggleFactionGroup, toggleExpandFactionGroup, onUpgradeSectArray, onUpgradeTileVein, onRestockSectVault, onRecruitRogue, boot });
 
 })(window.GameUI);
 

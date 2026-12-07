@@ -56,6 +56,9 @@
     document.getElementById('title-screen').style.display = 'none';
     document.getElementById('app-container').style.display = 'flex';
     const s = GameEngine.getState();
+    if (s && s.player && s.player.alive) {
+      UI.closeModal('gameover-modal', true);
+    }
     renderAll();
     if (s && s.player && !s.player.alive) {
       UI.showGameOverModal();
@@ -125,6 +128,7 @@
   }
 
   function openCreateCharModal(allowCancel = true) {
+    if (!allowCancel) UI.closeModal('gameover-modal', true);
     initDraftChar(ui.createMode === 'random', true);
     document.getElementById('create-close-btn').style.display = allowCancel ? 'block' : 'none';
     renderCreateCharModal();
@@ -250,6 +254,8 @@
     document.getElementById('tab-map-btn').classList.toggle('active', tab === 'map' || tab === 'logs');
     document.getElementById('tab-rogue-btn').classList.toggle('active', tab === 'rogue');
     document.getElementById('tab-chronicle-btn').classList.toggle('active', tab === 'chronicle');
+    const tabRankBtn = document.getElementById('tab-ranking-btn');
+    if (tabRankBtn) tabRankBtn.classList.toggle('active', tab === 'ranking');
     document.querySelectorAll('#mobile-center-tabs .sub-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.mtab === tab));
     const mapViewEl = document.getElementById('map-view');
     if (mapViewEl) {
@@ -259,7 +265,10 @@
     }
     document.getElementById('rogue-view').style.display = tab === 'rogue' ? 'flex' : 'none';
     document.getElementById('chronicle-view').style.display = tab === 'chronicle' ? 'flex' : 'none';
-    const viewEl = document.getElementById((tab === 'map' || tab === 'logs') ? 'map-view' : (tab === 'rogue' ? 'rogue-view' : 'chronicle-view'));
+    const rankViewEl = document.getElementById('ranking-view');
+    if (rankViewEl) rankViewEl.style.display = tab === 'ranking' ? 'flex' : 'none';
+    const viewId = (tab === 'map' || tab === 'logs') ? 'map-view' : (tab === 'rogue' ? 'rogue-view' : (tab === 'ranking' ? 'ranking-view' : 'chronicle-view'));
+    const viewEl = document.getElementById(viewId);
     if (viewEl) {
       viewEl.classList.remove('anim-fade-in');
       void viewEl.offsetWidth;
@@ -405,83 +414,90 @@
     let tabContentHtml = '';
     if (ui.leftTab === 'main') {
       tabContentHtml = `
-        <div class="hero-head">
-          <div class="hero-name-row">
-            <span class="hero-name">${fn.renderPlayerLink(p.name)}${fn.renderGenderBadge(p)}${isSaint ? ' <span class="tag tag-gold" style="font-size:10.5px; padding:0 5px;">圣子</span>' : ''}</span>
-            <span class="hero-affiliation">${affiliationHtml}</span>
-          </div>
-          <div class="hero-realm-line">
-            <span>境界：<strong style="color:var(--gold-bright)">${GameUtils.formatRealm(p.realmIndex, p.subStage)}</strong></span>
-            <span style="font-size:11.5px; color:${remLife <= 5 ? 'var(--crimson-text)' : 'var(--text-secondary)'}">寿元 ${p.age}/${p.lifespan}年</span>
-          </div>
-          <div style="font-size:11.5px; color:var(--text-secondary); margin-top:4px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px;">
-            <span>所在：${fn.renderLocationLink(p.regionId, p.tileIndex, `${curRegionCfg.name} · ${curTile.name}`)}${curRegionCfg.inDecline ? '<span style="color:var(--crimson-text);">（衰微）</span>' : ''}</span>
-            ${tribYearsLeft !== null ? `<span class="tag ${tribYearsLeft <= 50 ? 'tag-danger' : 'tag-warn'}" style="font-size:10.5px;">${p.realmIndex >= 6 ? '大天劫' : '小天劫'} ${tribYearsLeft}年</span>` : ''}
-          </div>
-          <div class="progress-wrap">
-            <div class="progress-label">
-              <span>${isMaxRealm ? '大乘大圆满 · 可渡劫飞升' : (isBottleneck ? `大圆满瓶颈 (破境率 ${breakRate}%)` : '修为进度')}</span>
-              <span>${isBottleneck ? '圆满' : `${p.exp} / ${maxExp}`}</span>
+        <div class="left-main-wrap">
+          <div class="hero-head">
+            <div class="hero-name-row">
+              <span class="hero-name">${fn.renderPlayerLink(p.name)}${fn.renderGenderBadge(p)}${isSaint ? ' <span class="tag tag-gold" style="padding:0 5px;">圣子</span>' : ''}</span>
+              <span class="hero-affiliation">${affiliationHtml}</span>
             </div>
-            <div class="progress-bar"><div class="progress-fill ${isBottleneck ? 'bottleneck' : ''}" style="width:${pct}%"></div></div>
+            <div class="hero-realm-line">
+              <span>境界：<strong style="color:var(--gold-bright)">${GameUtils.formatRealm(p.realmIndex, p.subStage)}</strong></span>
+              <span style="color:${remLife <= 5 ? 'var(--crimson-text)' : 'var(--text-secondary)'}">寿元 ${p.age}/${p.lifespan}年</span>
+            </div>
+            <div style="font-size:0.88rem; color:var(--text-secondary); margin-top:3px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px;">
+              <span>所在：${fn.renderLocationLink(p.regionId, p.tileIndex, `${curRegionCfg.name} · ${curTile.name}`)}${curRegionCfg.inDecline ? '<span style="color:var(--crimson-text);">（衰微）</span>' : ''}</span>
+              ${tribYearsLeft !== null ? `<span class="tag ${tribYearsLeft <= 50 ? 'tag-danger' : 'tag-warn'}">${p.realmIndex >= 6 ? '大天劫' : '小天劫'} ${tribYearsLeft}年</span>` : ''}
+            </div>
+            <div class="progress-wrap">
+              <div class="progress-label">
+                <span>${isMaxRealm ? '大乘大圆满 · 可渡劫飞升' : (isBottleneck ? `大圆满瓶颈 (破境 ${breakRate}%)` : '修为进度')}</span>
+                <span>${isBottleneck ? '圆满' : `${p.exp} / ${maxExp}`}</span>
+              </div>
+              <div class="progress-bar"><div class="progress-fill ${isBottleneck ? 'bottleneck' : ''}" style="width:${pct}%"></div></div>
+            </div>
+            <div style="font-size:0.84rem; color:var(--text-secondary); margin-top:4px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px;">
+              <span>年均：<b>${proj.pausedBottleneck ? '瓶颈待破' : `+${GameUtils.formatNumber(proj.expGain)}`}</b>${proj.julingBonusPct > 0 ? ` <span style="color:var(--cyan-text);">(+${proj.julingBonusPct}%)</span>` : ''}</span>
+              <span>净灵石：<b style="color:${proj.netStones >= 0 ? 'var(--jade-text)' : 'var(--crimson-text)'}">${proj.netStones >= 0 ? '+' : ''}${GameUtils.formatNumber(proj.netStones)}/年</b></span>
+            </div>
+            ${(masterObj || aliveApps.length > 0) ? `
+              <div style="font-size:0.84rem; color:var(--text-secondary); margin-top:2px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px;">
+                <span>师尊：${masterObj ? fn.renderNpcInlineLink(masterObj) : (archived.master ? `<a href="javascript:void(0)" class="entity-link npc-link" onclick="GameUI.openMemorialModal('${archived.master.id}')">${GameUtils.escapeHtml(archived.master.name)}(逝)</a>` : '无')}</span>
+                <span>亲传：${aliveApps.length}/3${aliveApps.length > 0 ? ` (${aliveApps.slice(0, 2).map(a => fn.renderNpcInlineLink(a)).join('、')}${aliveApps.length > 2 ? '…' : ''})` : ''}</span>
+              </div>
+            ` : ''}
           </div>
-          <div style="font-size:11px; color:var(--text-secondary); margin-top:5px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px;">
-            <span>年均闭关：<b>${proj.pausedBottleneck ? '瓶颈待破' : `+${GameUtils.formatNumber(proj.expGain)}修为`}</b>${proj.julingBonusPct > 0 ? ` <span style="color:var(--cyan-text);">(聚灵+${proj.julingBonusPct}%)</span>` : ''}</span>
-            <span>净灵石：<b style="color:${proj.netStones >= 0 ? 'var(--jade-text)' : 'var(--crimson-text)'}">${proj.netStones >= 0 ? '+' : ''}${GameUtils.formatNumber(proj.netStones)}/年</b></span>
+
+          <div class="left-primary-actions">
+            <div class="action-row">
+              <button class="btn btn-primary" onclick="GameUI.onPassOneYear()" ${!p.alive ? 'disabled' : ''}>过 1 年</button>
+              <button class="btn btn-jade" onclick="GameUI.onSmartSeclusion()" ${!p.alive ? 'disabled' : ''}>闭关破层 / 疗伤</button>
+            </div>
+            <div class="action-row">
+              <button class="btn ${isBottleneck ? 'btn-highlight-realm' : ''}" onclick="GameUI.onNaturalBreakthrough()" ${!p.alive || !isBottleneck ? 'disabled' : ''}>
+                ${isMaxRealm ? '渡劫飞升' : (isBottleneck ? `冲关破境 (${breakRate}%)` : '冲关破境 (需圆满)')}
+              </button>
+              <button class="btn" onclick="GameUI.openBagModal()">储物袋 (${p.bag.length})</button>
+            </div>
           </div>
-          ${(masterObj || aliveApps.length > 0) ? `
-            <div style="font-size:11px; color:var(--text-secondary); margin-top:3px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px;">
-              <span>师尊：${masterObj ? fn.renderNpcInlineLink(masterObj) : (archived.master ? `<a href="javascript:void(0)" class="entity-link npc-link" onclick="GameUI.openMemorialModal('${archived.master.id}')">${GameUtils.escapeHtml(archived.master.name)}(逝)</a>` : '无')}</span>
-              <span>亲传：${aliveApps.length}/3${aliveApps.length > 0 ? ` (${aliveApps.slice(0, 2).map(a => fn.renderNpcInlineLink(a)).join('、')}${aliveApps.length > 2 ? '…' : ''})` : ''}</span>
+
+          <div class="ledger-grid ledger-grid-compact">
+            <div class="ledger-cell"><div class="stat-label">战力${p.injuredYears > 0 ? '(伤×0.5)' : ''}</div><div class="stat-value ${p.injuredYears > 0 ? 'danger' : 'gold'}">${GameUtils.formatNumber(power)}</div></div>
+            <div class="ledger-cell"><div class="stat-label">灵石${upkeepLabel ? '·含耗' : ''}</div><div class="stat-value jade">${GameUtils.formatNumber(p.spiritStones)}</div></div>
+            <div class="ledger-cell"><div class="stat-label">灵根</div><div class="stat-value" style="color:${fn.getRootColor(p.spiritRoot.tier)}; font-size:0.9rem;">${p.spiritRoot.name}</div></div>
+            <div class="ledger-cell"><div class="stat-label">体质 / 感悟</div><div class="stat-value">${p.physique.toFixed(2)}× / <span style="color:${insight >= 60 ? 'var(--jade-text)' : (p.realmIndex >= 2 && insight < 20 ? 'var(--crimson-text)' : 'var(--gold-bright)')}">${insight}</span></div></div>
+            <div class="ledger-cell"><div class="stat-label">善恶</div><div class="stat-value">${p.morality}</div></div>
+            <div class="ledger-cell"><div class="stat-label">击杀 / 死敌</div><div class="stat-value ${p.kills > 0 ? 'danger' : ''}">${p.kills} / ${p.relations.enemyIds.length}</div></div>
+          </div>
+
+          <div class="equip-box equip-box-compact">
+            <div class="equip-row"><span class="muted-note">主修功法</span><span class="equip-val ${p.gongfa ? `grade-${p.gongfa.tier}` : 'muted-note'}">${p.gongfa ? `${p.gongfa.gradeName}${p.gongfa.name} (+${Math.round(p.gongfa.combatBonus*(gfGap>=1?0.5:1)*100)}%战)${gfGap>=1?' [折半]':''}${gfMatched ? '<span class="elem-match-badge">契合</span>' : ''}` : '空'}</span></div>
+            <div class="equip-row"><span class="muted-note">本命法宝</span><span class="equip-val ${p.fabao ? `grade-${p.fabao.tier}` : 'muted-note'}">${p.fabao ? `${p.fabao.gradeName}${p.fabao.name}${backlash ? (GameEngine.getFabaoTierGap(p, p.fabao) >= 2 ? ' [强催]' : ' [反噬]') : ''}${fbMatched ? '<span class="elem-match-badge">契合</span>' : ''}` : '空'}</span></div>
+          </div>
+
+          ${(p.injuredYears > 0 || (p.daoInjury || 0) > 0 || p.lowStoneSlowdown || (p.bounty || 0) >= 80 || gfGap >= 1) ? `
+            <div class="status-tags" style="margin-bottom:6px;">
+              ${p.injuredYears > 0 ? `<span class="tag tag-danger">重伤(${p.injuredYears}年 · 战力×0.5)</span>` : ''}
+              ${(p.daoInjury || 0) > 0 ? `<span class="tag tag-danger">道伤 ${p.daoInjury} 层</span>` : ''}
+              ${p.lowStoneSlowdown ? '<span class="tag tag-danger">灵石耗尽</span>' : ''}
+              ${(p.bounty || 0) >= 80 ? `<span class="tag tag-danger">血榜：${p.bounty}</span>` : ''}
+              ${gfGap >= 1 ? '<span class="tag tag-warn">超阶强修功法</span>' : ''}
             </div>
           ` : ''}
-        </div>
 
-        <div class="ledger-grid">
-          <div class="ledger-cell"><div class="stat-label">实时战力${p.injuredYears > 0 ? ' (重伤×0.5)' : ''}</div><div class="stat-value ${p.injuredYears > 0 ? 'danger' : 'gold'}">${GameUtils.formatNumber(power)}</div></div>
-          <div class="ledger-cell"><div class="stat-label">灵石${upkeepLabel}</div><div class="stat-value jade">${GameUtils.formatNumber(p.spiritStones)}</div></div>
-          <div class="ledger-cell"><div class="stat-label">灵根品级</div><div class="stat-value" style="color:${fn.getRootColor(p.spiritRoot.tier)}; font-size:12px;">${p.spiritRoot.subtypeName}</div></div>
-          <div class="ledger-cell"><div class="stat-label">体质 / 实战感悟</div><div class="stat-value">${p.physique.toFixed(2)}× / <span style="color:${insight >= 60 ? 'var(--jade-text)' : (p.realmIndex >= 2 && insight < 20 ? 'var(--crimson-text)' : 'var(--gold-bright)')}">${insight}</span></div></div>
-          <div class="ledger-cell"><div class="stat-label">善恶值</div><div class="stat-value">${p.morality} <span class="muted-note">(${GameUtils.getMoralityTag(p.morality)})</span></div></div>
-          <div class="ledger-cell"><div class="stat-label">平生击杀 / 死敌</div><div class="stat-value ${p.kills > 0 ? 'danger' : ''}">${p.kills} / ${p.relations.enemyIds.length}</div></div>
-        </div>
-
-        <div class="equip-box">
-          <div class="equip-row"><span class="muted-note">主修功法</span><span class="${p.gongfa ? `grade-${p.gongfa.tier}` : 'muted-note'}" style="font-weight:600;">${p.gongfa ? `${p.gongfa.gradeName}${p.gongfa.name} (+${Math.round(p.gongfa.combatBonus*(gfGap>=1?0.5:1)*100)}%战)${gfGap>=1?' [超阶强修]':''}${gfMatched ? '<span class="elem-match-badge">灵根契合</span>' : ''}` : '空'}</span></div>
-          <div class="equip-row"><span class="muted-note">本命法宝</span><span class="${p.fabao ? `grade-${p.fabao.tier}` : 'muted-note'}" style="font-weight:600;">${p.fabao ? `${p.fabao.gradeName}${p.fabao.name}${backlash ? (GameEngine.getFabaoTierGap(p, p.fabao) >= 2 ? ' [跨两阶强催]' : ' [反噬]') : ''}${fbMatched ? '<span class="elem-match-badge">灵根契合</span>' : ''}` : '空'}</span></div>
-        </div>
-
-        ${(p.injuredYears > 0 || (p.daoInjury || 0) > 0 || p.lowStoneSlowdown || (p.bounty || 0) >= 80 || gfGap >= 1) ? `
-          <div class="status-tags" style="margin-bottom:7px;">
-            ${p.injuredYears > 0 ? `<span class="tag tag-danger">重伤(${p.injuredYears}年 · 战力×0.5)</span>` : ''}
-            ${(p.daoInjury || 0) > 0 ? `<span class="tag tag-danger">道伤 ${p.daoInjury} 层</span>` : ''}
-            ${p.lowStoneSlowdown ? '<span class="tag tag-danger">灵石耗尽 · 修炼停滞</span>' : ''}
-            ${(p.bounty || 0) >= 80 ? `<span class="tag tag-danger">血榜通缉：${p.bounty}</span>` : ''}
-            ${gfGap >= 1 ? '<span class="tag tag-warn">超阶强修功法（加成折半 · 闭关易走火）</span>' : ''}
+          <div class="action-stack">
+            ${(isBottleneck && !gateCheck.ok) ? `<div class="muted-note" style="color:var(--crimson-text);">${isMaxRealm ? '飞升死关门槛尚缺：' : '破境硬门槛尚缺：'}${gateCheck.missing.join('、')}</div>` : ''}
+            <div class="${p.realmIndex >= 4 ? 'action-row-3' : 'action-row'}">
+              <button class="btn" onclick="GameUI.onSeclude(10)" ${!p.alive ? 'disabled' : ''}>闭关 10 年</button>
+              <button class="btn" onclick="GameUI.onSeclude(50)" ${!p.alive ? 'disabled' : ''}>闭关 50 年</button>
+              ${p.realmIndex >= 4 ? `<button class="btn btn-primary" onclick="GameUI.onSeclude(200)" ${!p.alive ? 'disabled' : ''}>闭关 200 年</button>` : ''}
+            </div>
+            <div class="action-row">
+              <button class="btn" onclick="GameUI.onEnterSecretRealm()" ${!p.alive ? 'disabled' : ''}>前往秘境历练</button>
+              <button class="btn" onclick="GameUI.openPlayerBioModal()">生平列传 (${p.biography.length})</button>
+            </div>
+            ${(p.pills.xisui || 0) > 0 ? `<button class="btn btn-jade" onclick="GameUI.openXisuiModal()" ${!p.alive ? 'disabled' : ''}>服用洗髓灵液 / 补天丹 (${p.pills.xisui})</button>` : ''}
+            ${(p.suixiShards || 0) >= 3 ? `<button class="btn btn-primary" onclick="GameUI.onCombineSuixiShards()" ${!p.alive ? 'disabled' : ''}>合成洗髓灵液 (残片 ${p.suixiShards}/3)</button>` : ''}
           </div>
-        ` : ''}
-
-        <div class="action-stack">
-          <div class="action-row">
-            <button class="btn btn-primary" onclick="GameUI.onPassOneYear()" ${!p.alive ? 'disabled' : ''}>过 1 年</button>
-            <button class="btn" onclick="GameUI.openBagModal()">储物袋 (${p.bag.length})</button>
-          </div>
-          <div class="${p.realmIndex >= 4 ? 'action-row-3' : 'action-row'}">
-            <button class="btn" onclick="GameUI.onSeclude(10)" ${!p.alive ? 'disabled' : ''}>闭关 10 年</button>
-            <button class="btn" onclick="GameUI.onSeclude(50)" ${!p.alive ? 'disabled' : ''}>闭关 50 年</button>
-            ${p.realmIndex >= 4 ? `<button class="btn btn-primary" onclick="GameUI.onSeclude(200)" ${!p.alive ? 'disabled' : ''}>闭关 200 年</button>` : ''}
-          </div>
-          <button class="btn btn-jade" onclick="GameUI.onSmartSeclusion()" ${!p.alive ? 'disabled' : ''}>闭关至小层突破 / 伤愈</button>
-          <button class="btn ${isBottleneck ? 'btn-highlight-realm' : ''}" onclick="GameUI.onNaturalBreakthrough()" ${!p.alive || !isBottleneck ? 'disabled' : ''}>
-            ${isMaxRealm ? '渡劫飞升' : (isBottleneck ? `闭关冲关破境 (成功率${breakRate}%)` : '闭关冲关破境 (需大圆满)')}
-          </button>
-          ${(isBottleneck && !gateCheck.ok) ? `<div class="muted-note" style="color:var(--crimson-text); margin-top:2px;">${isMaxRealm ? '飞升死关门槛尚缺：' : '破境硬门槛尚缺：'}${gateCheck.missing.join('、')}</div>` : ''}
-          <div class="action-row">
-            <button class="btn" onclick="GameUI.onEnterSecretRealm()" ${!p.alive ? 'disabled' : ''}>前往秘境历练</button>
-            <button class="btn" onclick="GameUI.openPlayerBioModal()">生平列传 (${p.biography.length})</button>
-          </div>
-          ${(p.pills.xisui || 0) > 0 ? `<button class="btn btn-jade" onclick="GameUI.openXisuiModal()" ${!p.alive ? 'disabled' : ''}>服用洗髓灵液 / 补天丹 (${p.pills.xisui})</button>` : ''}
-          ${(p.suixiShards || 0) >= 3 ? `<button class="btn btn-primary" onclick="GameUI.onCombineSuixiShards()" ${!p.alive ? 'disabled' : ''}>合成洗髓灵液 (残片 ${p.suixiShards}/3)</button>` : ''}
         </div>
       `;
     } else if (ui.leftTab === 'status') {
@@ -659,9 +675,12 @@
     const s = GameEngine.getState();
     if (!s) return;
     const totalAlive = s.npcs.length + s.rogueNpcs.length + (s.player.alive ? 1 : 0);
+    const aliveSectsCount = (s.sects || []).filter(x => x && x.alive).length;
     document.getElementById('world-pop-badge').textContent = `在世核心修士：${totalAlive} 人 · 散修：${s.rogueNpcs.length} 人`;
     document.getElementById('tab-rogue-btn').textContent = `散修名录 (${s.rogueNpcs.length})`;
     document.getElementById('tab-chronicle-btn').textContent = `九州编年史 (${s.chronicles.length})`;
+    const rankBtn = document.getElementById('tab-ranking-btn');
+    if (rankBtn) rankBtn.textContent = `势力排行 (${aliveSectsCount})`;
 
     const mapViewEl = document.getElementById('map-view');
     if (mapViewEl) {
@@ -670,6 +689,7 @@
     }
     if (ui.centerTab === 'map' || ui.centerTab === 'logs') { renderRegionTabs(); renderMapGrid(); fn.renderTileDetail(); }
     else if (ui.centerTab === 'rogue') renderRogueDirectory();
+    else if (ui.centerTab === 'ranking') renderSectRankings();
     else renderChronicles();
   }
 
@@ -833,6 +853,83 @@
     `;
   }
 
+  function setRankingRegion(regionId) {
+    ui.rankingRegionFilter = regionId || 'all';
+    renderSectRankings();
+  }
+
+  function setRankingSort(sortBy) {
+    ui.rankingSortBy = sortBy || 'power';
+    renderSectRankings();
+  }
+
+  function openRegionRankings(regionId) {
+    const s = GameEngine.getState();
+    ui.rankingRegionFilter = regionId || (s && s.viewRegionId) || 'all';
+    switchCenterTab('ranking');
+  }
+
+  function renderSectRankings() {
+    const viewEl = document.getElementById('ranking-view');
+    if (!viewEl) return;
+    const regions = GameEngine.getRegionConfigs();
+    const rFilter = (ui.rankingRegionFilter && (ui.rankingRegionFilter === 'all' || regions.some(r => r.id === ui.rankingRegionFilter)))
+      ? ui.rankingRegionFilter
+      : 'all';
+    const sortBy = ui.rankingSortBy || 'power';
+    const list = GameEngine.getSectRankings({ regionId: rFilter, sortBy });
+    const sortOpts = [
+      { id: 'power', label: '战力底蕴' },
+      { id: 'members', label: rFilter === 'all' ? '门人规模' : '本洲门人' },
+      { id: 'tiles', label: rFilter === 'all' ? '领地疆域' : '本洲领地' },
+      { id: 'tier', label: '宗门品阶' }
+    ];
+
+    viewEl.innerHTML = `
+      <div class="ranking-toolbar">
+        <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+          <button class="filter-btn ${rFilter === 'all' ? 'active' : ''}" onclick="GameUI.setRankingRegion('all')">全部大洲</button>
+          ${regions.map(r => `<button class="filter-btn ${rFilter === r.id ? 'active' : ''}" onclick="GameUI.setRankingRegion('${r.id}')">${GameUtils.escapeHtml(r.name)}</button>`).join('')}
+        </div>
+        <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+          ${sortOpts.map(so => `<button class="filter-btn ${sortBy === so.id ? 'active' : ''}" onclick="GameUI.setRankingSort('${so.id}')">${so.label}</button>`).join('')}
+          <span class="tag tag-gold">共 ${list.length} 宗</span>
+        </div>
+      </div>
+      <div class="sub-scroll">
+        ${list.length === 0
+          ? '<div class="muted-note" style="padding:20px; text-align:center;">此洲当前暂无立宗或驻防于此的存活宗门。</div>'
+          : `<div class="ranking-list">${list.map((it, idx) => {
+              const sColor = fn.getReadableColor(it.color);
+              const relCls = it.relation === '本宗' ? 'tag-jade' : (it.relation === '血仇' ? 'tag-danger' : (it.relation === '同盟' ? 'tag-gold' : ''));
+              const memberStr = rFilter === 'all' ? `${it.totalMembers} 人` : `本洲 ${it.regionMembers} / 总 ${it.totalMembers} 人`;
+              const tileStr = rFilter === 'all' ? `${it.totalTiles} 格` : `本洲 ${it.regionTiles} / 总 ${it.totalTiles} 格`;
+              return `
+                <div class="ranking-card${it.isPlayerSect ? ' is-player-sect' : ''}">
+                  <div class="ranking-card-head">
+                    <div class="ranking-title-row">
+                      <span class="ranking-rank-badge">#${idx + 1}</span>
+                      <a href="javascript:void(0)" class="entity-link sect-link" style="color:${sColor}; font-size:13.5px; font-weight:700;" onclick="GameUI.openSectInspect('${it.sectId}')">${GameUtils.escapeHtml(it.name)}</a>
+                      <span class="tag tag-gold">${GameUtils.escapeHtml(it.tierName)} · ${GameUtils.escapeHtml(it.styleLabel)}</span>
+                      <span class="tag ${relCls}">${GameUtils.escapeHtml(it.relation)}</span>
+                      ${it.isVassal ? `<span class="tag tag-warn">附庸(${GameUtils.escapeHtml(it.suzerainName)})</span>` : ''}
+                    </div>
+                    <button class="btn btn-sm btn-primary" onclick="GameUI.jumpToTile('${it.homeRegionId}', ${it.homeTileIndex})">定位山门</button>
+                  </div>
+                  <div class="ranking-meta-row">
+                    <span>山门：<b>${GameUtils.escapeHtml(it.homeRegionName)}</b></span>
+                    <span>门人：<b>${memberStr}</b></span>
+                    <span>领地：<b>${tileStr}</b></span>
+                    <span>战力：<b>${GameUtils.escapeHtml(it.powerDisplay)}</b></span>
+                    <span>库藏：<b>${GameUtils.escapeHtml(it.treasuryDisplay)}</b></span>
+                  </div>
+                </div>
+              `;
+            }).join('')}</div>`}
+      </div>
+    `;
+  }
+
   function renderLogs() {
     const s = GameEngine.getState();
     if (!s) return;
@@ -956,6 +1053,8 @@
         }
         btns.push(`<button class="btn" onclick="GameUI.openMobileAction('npcs')">在场修士 (${localCnt})</button>`);
         if (sameRegion && !isBottleneck) {
+          btns.push(`<button class="btn btn-jade" onclick="GameUI.onPassOneYear()" ${!p.alive ? 'disabled' : ''}>过 1 年</button>`);
+        } else {
           btns.push(`<button class="btn" onclick="GameUI.openBagModal()">储物袋 (${p.bag.length})</button>`);
         }
       } else {
@@ -976,7 +1075,7 @@
         if (isBottleneck) {
           btns.push(`<button class="btn btn-highlight-realm" onclick="GameUI.onNaturalBreakthrough()" ${!p.alive ? 'disabled' : ''}>${isMaxRealm ? '渡劫飞升' : `冲关破境 (${breakRate}%)`}</button>`);
         } else {
-          btns.push(`<button class="btn btn-jade" onclick="GameUI.onPassOneYear()" ${!p.alive ? 'disabled' : ''}>过 1 年修炼</button>`);
+          btns.push(`<button class="btn btn-jade" onclick="GameUI.onPassOneYear()" ${!p.alive ? 'disabled' : ''}>过 1 年</button>`);
         }
         btns.push(`<button class="btn" onclick="GameUI.openMobileAction('npcs')">在场修士 (${localCnt})</button>`);
         if (ownerSect && selTile.type !== 'sect') {
@@ -1006,11 +1105,12 @@
     const pop = document.getElementById('seclude-popover');
     if (pop) {
       pop.innerHTML = `
-        <button class="btn btn-sm" onclick="GameUI.closeMobileSheets(); GameUI.onSeclude(10)" ${!p.alive ? 'disabled' : ''}>闭关 10 年</button>
-        <button class="btn btn-sm" onclick="GameUI.closeMobileSheets(); GameUI.onSeclude(50)" ${!p.alive ? 'disabled' : ''}>闭关 50 年</button>
-        ${p.realmIndex >= 4 ? `<button class="btn btn-sm btn-primary" onclick="GameUI.closeMobileSheets(); GameUI.onSeclude(200)" ${!p.alive ? 'disabled' : ''}>闭关 200 年</button>` : ''}
-        <button class="btn btn-sm btn-jade" onclick="GameUI.closeMobileSheets(); GameUI.onSmartSeclusion()" ${!p.alive ? 'disabled' : ''}>闭关破层/疗伤</button>
-        <button class="btn btn-sm ${isBottleneck ? 'btn-highlight-realm' : ''}" onclick="GameUI.closeMobileSheets(); GameUI.onNaturalBreakthrough()" ${!p.alive || !isBottleneck ? 'disabled' : ''}>${isMaxRealm ? '渡劫飞升' : (isBottleneck ? `冲关破境(${breakRate}%)` : '破境(需圆满)')}</button>
+        <button class="btn btn-primary" onclick="GameUI.closeMobileSheets(); GameUI.onPassOneYear()" ${!p.alive ? 'disabled' : ''}>过 1 年修炼</button>
+        <button class="btn btn-jade" onclick="GameUI.closeMobileSheets(); GameUI.onSmartSeclusion()" ${!p.alive ? 'disabled' : ''}>闭关破层 / 疗伤</button>
+        <button class="btn" onclick="GameUI.closeMobileSheets(); GameUI.onSeclude(10)" ${!p.alive ? 'disabled' : ''}>闭关 10 年</button>
+        <button class="btn" onclick="GameUI.closeMobileSheets(); GameUI.onSeclude(50)" ${!p.alive ? 'disabled' : ''}>闭关 50 年</button>
+        ${p.realmIndex >= 4 ? `<button class="btn btn-primary" onclick="GameUI.closeMobileSheets(); GameUI.onSeclude(200)" ${!p.alive ? 'disabled' : ''}>闭关 200 年</button>` : ''}
+        <button class="btn ${isBottleneck ? 'btn-highlight-realm' : ''} ${p.realmIndex < 4 ? 'seclude-pop-full' : ''}" onclick="GameUI.closeMobileSheets(); GameUI.onNaturalBreakthrough()" ${!p.alive || !isBottleneck ? 'disabled' : ''}>${isMaxRealm ? '渡劫飞升' : (isBottleneck ? `冲关破境 (${breakRate}%)` : '冲关破境 (需圆满)')}</button>
       `;
     }
 
@@ -1036,6 +1136,6 @@
 
   // ================= NPC 详情与人物列传 & 社交 =================
 
-  Object.assign(UI, { showTitleScreen, openHallOfFameModal, openSaveSlotsModal, openCreateCharModal, setCreateMode, setDraftGender, rerollDraftName, randomizeDraft, rerollDraftRegions, updateDraft, renderCreateCharModal, switchCenterTab, switchLeftTab, switchRightTab, switchToPlayerSectTab, setTileNpcPage, switchRegion, setLogFilter, toggleLogMajorOnly, setChronicleRegion, selectTile, setSectPage, setRoguePage, toggleMobileSheet, closeMobileSheets, toggleSecludePop, openMobileAction, renderAll });
-  Object.assign(fn, { enterGameView, pickLowestTierRegionId, initDraftChar, renderLeftPanel, renderCenterPanel, renderRegionTabs, renderMapGrid, renderRogueDirectory, renderChronicles, renderLogs, renderMobileBars });
+  Object.assign(UI, { showTitleScreen, openHallOfFameModal, openSaveSlotsModal, openCreateCharModal, setCreateMode, setDraftGender, rerollDraftName, randomizeDraft, rerollDraftRegions, updateDraft, renderCreateCharModal, switchCenterTab, switchLeftTab, switchRightTab, switchToPlayerSectTab, setTileNpcPage, switchRegion, setLogFilter, toggleLogMajorOnly, setChronicleRegion, setRankingRegion, setRankingSort, openRegionRankings, selectTile, setSectPage, setRoguePage, toggleMobileSheet, closeMobileSheets, toggleSecludePop, openMobileAction, renderAll });
+  Object.assign(fn, { enterGameView, pickLowestTierRegionId, initDraftChar, renderLeftPanel, renderCenterPanel, renderRegionTabs, renderMapGrid, renderRogueDirectory, renderChronicles, renderSectRankings, renderLogs, renderMobileBars });
 })(window.GameUI);

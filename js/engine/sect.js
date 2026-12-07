@@ -2170,7 +2170,104 @@
     return { ok: false, msg: '未知捐献类型。' };
   }
 
+  function getSectRankings(options = {}) {
+    const opts = options || {};
+    const regionId = opts.regionId || 'all';
+    const sortBy = opts.sortBy || 'power';
+    const s = ctx.state;
+    if (!s || !Array.isArray(s.sects)) return [];
+    const p = s.player || {};
+    const tierPowerAnchor = { 1: 3000, 2: 80000, 3: 1200000 };
+    const rows = [];
 
-  Object.assign(GE, { ensureSectVault, getSectContribUnitPrice, getTop3SectAvgTreasury, getXianItemDynamicPrice, getXisuiDynamicPrice, getSectVaultPillCap, getSectExchangeCost, getContribCashoutInfo, exchangeContributionToStones, leaderRestockSectVault, injectPersonalStonesToSect, toggleSectAutoRestock, setSectRecruitPolicy, isVassalOrSuzerain, getMilitaryAccessExpiry, buyMilitaryAccess, getSectRelation, setSectRelation, getSect, getSectOwnedTiles, ensureSectHalls, getSectHallBonuses, getHallUpgradeCost, upgradeSectHall, setSectHallRatios, adjustSectHallRatio, proposeSectHallAdjustment, getSectSafeLine, getSectSeatCaps, getArrayUpgradeCost, getArrayRepairCost, upgradeSectArray, TILE_ARRAY_TYPES, getTileArrayTypeMeta, isCombatTileArray, getTileArrayUpgradeInfo, upgradeTileArray, getTileArrayMultiplier, getTileVeinUpgradeInfo, upgradeTileVein, getSectTerritoryBonuses, getSectEconomyBreakdown, getSectMembers, getSectConventionalPower, getSectCapacity, checkSectTierPromotion, abdicateLeadership, recruitRogueToSect, playerTakeLeadership, getSectEntryCheck, joinSect, leaveSect, canPlayerFoundSect, foundPlayerSect, expelSectDisciple, canPlayerExpeditionClaim, playerClaimAdjacentTile, haveSharedTerritoryRegion, demandVassalSubmission, offerVassalSubmission, proposeSectPeace, proposeSectAlliance, breakSectAlliance, levyVassalGenius, declareIndependence, refreshSectTasks, claimSectMission, executeSectMission, turnInSectMission, executeSectTask, exchangeContribution, donateToSect });
+    for (const sect of s.sects) {
+      if (!sect || !sect.alive) continue;
+      const allMembers = getSectMembers(sect.id, true);
+      const allTiles = getSectOwnedTiles(sect.id);
+      const totalMembers = allMembers.length;
+      const totalTiles = allTiles.length;
+      const regionMembers = regionId === 'all'
+        ? totalMembers
+        : allMembers.filter(m => m.regionId === regionId).length;
+      const regionTiles = regionId === 'all'
+        ? totalTiles
+        : allTiles.filter(t => t.regionId === regionId).length;
+
+      if (regionId !== 'all' && sect.regionId !== regionId && regionMembers <= 0 && regionTiles <= 0) {
+        continue;
+      }
+
+      const vis = GE.getSectMacroVisibility(sect);
+      const homeReg = GE.getRegionConfig(sect.regionId);
+      const suz = sect.suzerainId && sect.suzerainId !== 'player' ? getSect(sect.suzerainId) : null;
+      const exactPow = vis.exact ? getSectConventionalPower(sect.id) : null;
+      const powerBucketScore = vis.exact
+        ? exactPow
+        : (tierPowerAnchor[sect.tier] || 3000);
+      const relation = (p && p.sectId)
+        ? (p.sectId === sect.id ? '本宗' : getSectRelation(p.sectId, sect.id))
+        : '中立';
+
+      rows.push({
+        sectId: sect.id,
+        name: sect.name,
+        tier: sect.tier,
+        tierName: sect.tierName,
+        style: sect.style,
+        styleLabel: sect.styleLabel,
+        color: sect.color,
+        homeRegionId: sect.regionId,
+        homeRegionName: homeReg ? homeReg.name : '',
+        homeTileIndex: sect.homeTileIndex,
+        totalMembers,
+        regionMembers,
+        totalTiles,
+        regionTiles,
+        relation,
+        isPlayerSect: Boolean(p && p.sectId === sect.id),
+        isVassal: Boolean(sect.suzerainId),
+        suzerainName: sect.suzerainId === 'player' ? (p.name || '主角') : (suz ? suz.name : ''),
+        exactVisible: vis.exact,
+        powerDisplay: vis.powerText,
+        treasuryDisplay: vis.treasuryText,
+        _powerSortKey: powerBucketScore
+      });
+    }
+
+    const dispMembers = (it) => (regionId === 'all' ? it.totalMembers : it.regionMembers);
+    const dispTiles = (it) => (regionId === 'all' ? it.totalTiles : it.regionTiles);
+
+    rows.sort((a, b) => {
+      if (sortBy === 'members') {
+        if (dispMembers(b) !== dispMembers(a)) return dispMembers(b) - dispMembers(a);
+        if (b.totalMembers !== a.totalMembers) return b.totalMembers - a.totalMembers;
+        if (dispTiles(b) !== dispTiles(a)) return dispTiles(b) - dispTiles(a);
+        return b.tier - a.tier;
+      }
+      if (sortBy === 'tiles') {
+        if (dispTiles(b) !== dispTiles(a)) return dispTiles(b) - dispTiles(a);
+        if (b.totalTiles !== a.totalTiles) return b.totalTiles - a.totalTiles;
+        if (dispMembers(b) !== dispMembers(a)) return dispMembers(b) - dispMembers(a);
+        return b.tier - a.tier;
+      }
+      if (sortBy === 'tier') {
+        if (b.tier !== a.tier) return b.tier - a.tier;
+        if (dispTiles(b) !== dispTiles(a)) return dispTiles(b) - dispTiles(a);
+        return dispMembers(b) - dispMembers(a);
+      }
+      // sortBy === 'power'：未解锁天机情报的宗门按品阶模糊档位比较，同档只按公开领地与人数排序，防精确排序侧信道泄露
+      if (b._powerSortKey !== a._powerSortKey) return b._powerSortKey - a._powerSortKey;
+      if (dispTiles(b) !== dispTiles(a)) return dispTiles(b) - dispTiles(a);
+      if (dispMembers(b) !== dispMembers(a)) return dispMembers(b) - dispMembers(a);
+      if (b.totalTiles !== a.totalTiles) return b.totalTiles - a.totalTiles;
+      if (b.totalMembers !== a.totalMembers) return b.totalMembers - a.totalMembers;
+      return String(a.sectId).localeCompare(String(b.sectId));
+    });
+
+    return rows.map(({ _powerSortKey, ...pub }) => pub);
+  }
+
+
+  Object.assign(GE, { ensureSectVault, getSectContribUnitPrice, getTop3SectAvgTreasury, getXianItemDynamicPrice, getXisuiDynamicPrice, getSectVaultPillCap, getSectExchangeCost, getContribCashoutInfo, exchangeContributionToStones, leaderRestockSectVault, injectPersonalStonesToSect, toggleSectAutoRestock, setSectRecruitPolicy, isVassalOrSuzerain, getMilitaryAccessExpiry, buyMilitaryAccess, getSectRelation, setSectRelation, getSect, getSectOwnedTiles, ensureSectHalls, getSectHallBonuses, getHallUpgradeCost, upgradeSectHall, setSectHallRatios, adjustSectHallRatio, proposeSectHallAdjustment, getSectSafeLine, getSectSeatCaps, getArrayUpgradeCost, getArrayRepairCost, upgradeSectArray, TILE_ARRAY_TYPES, getTileArrayTypeMeta, isCombatTileArray, getTileArrayUpgradeInfo, upgradeTileArray, getTileArrayMultiplier, getTileVeinUpgradeInfo, upgradeTileVein, getSectTerritoryBonuses, getSectEconomyBreakdown, getSectMembers, getSectConventionalPower, getSectCapacity, checkSectTierPromotion, abdicateLeadership, recruitRogueToSect, playerTakeLeadership, getSectEntryCheck, joinSect, leaveSect, canPlayerFoundSect, foundPlayerSect, expelSectDisciple, canPlayerExpeditionClaim, playerClaimAdjacentTile, haveSharedTerritoryRegion, demandVassalSubmission, offerVassalSubmission, proposeSectPeace, proposeSectAlliance, breakSectAlliance, levyVassalGenius, declareIndependence, refreshSectTasks, claimSectMission, executeSectMission, turnInSectMission, executeSectTask, exchangeContribution, donateToSect, getSectRankings });
   Object.assign(fn, { defaultSectVault, defaultRecruitPolicy, getPillMarketPriceForVault, sectPairKey, rollVeinGrade, defaultSectHalls, getSectRoleThresholds, isMasterOrSpouseBetween, rerankSect, updateSectAggressiveness });
 })(window.GameEngine);

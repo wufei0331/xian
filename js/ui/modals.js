@@ -50,86 +50,87 @@
     document.getElementById('npc-modal-title').innerHTML = `${GameUtils.escapeHtml(npc.name)}${fn.renderGenderBadge(npc)} · ${sect ? fn.renderSectLink(sect) : '散修'}（${npc.role}）`;
 
     const tabsHtml = `
-      <div class="action-row" style="margin-bottom:10px;">
-        <button class="btn btn-sm ${ui.npcModalTab === 'info' ? 'btn-primary' : ''}" onclick="GameUI.setNpcModalTab('info')">基础情报与因果</button>
-        <button class="btn btn-sm ${ui.npcModalTab === 'bio' ? 'btn-primary' : ''}" onclick="GameUI.setNpcModalTab('bio')">生平列传 (${(npc.biography || []).length})</button>
+      <div class="action-row" style="margin-bottom:8px;">
+        <button class="btn btn-sm ${ui.npcModalTab === 'info' ? 'btn-primary' : ''}" onclick="GameUI.setNpcModalTab('info')">基础情报</button>
+        <button class="btn btn-sm ${ui.npcModalTab === 'bio' ? 'btn-primary' : ''}" onclick="GameUI.setNpcModalTab('bio')">因果与列传 (${(npc.biography || []).length})</button>
       </div>
     `;
+    const masterHtml = npc.relations.masterId ? fn.renderEntityIdLink(npc.relations.masterId) : '无';
+    const npcSpouseIds = (Array.isArray(npc.relations.spouseIds) && npc.relations.spouseIds.length > 0)
+      ? npc.relations.spouseIds
+      : (npc.relations.spouseId ? [npc.relations.spouseId] : []);
+    const spouseHtml = npcSpouseIds.length > 0 ? npcSpouseIds.map(id => fn.renderEntityIdLink(id)).join('、') : '无';
+    const appHtml = npc.relations.apprenticeIds.length > 0 ? npc.relations.apprenticeIds.map(id => fn.renderEntityIdLink(id)).join('、') : '无';
+    const enemyHtml = npc.relations.enemyIds.length > 0 ? npc.relations.enemyIds.map(id => fn.renderEntityIdLink(id)).join('、') : '无';
+    const relationsBoxHtml = `
+      <div class="equip-box" style="margin-bottom:0;">
+        <div class="equip-row"><span class="muted-note">师尊 / 道侣</span><span>${masterHtml} / ${spouseHtml}</span></div>
+        <div class="equip-row"><span class="muted-note">亲传弟子</span><span>${appHtml}</span></div>
+        <div class="equip-row"><span class="muted-note">血仇死敌</span><span style="color:${npc.relations.enemyIds.length > 0 ? 'var(--crimson-text)' : 'inherit'}">${enemyHtml}</span></div>
+      </div>
+    `;
+    const pojingGiftKey = GameEngine.getPojingKeyForRealm(p.realmIndex);
+    const pojingGiftCount = GameEngine.getPojingCount(p, p.realmIndex);
+    const giftOptions = [
+      ...(pojingGiftCount > 0 ? [`<option value="${pojingGiftKey}">${GameConfig.PILLS[pojingGiftKey].name} ×1（持有 ${pojingGiftCount}）</option>`] : []),
+      ...((p.pills && p.pills.wenmai > 0) ? [`<option value="wenmai">温脉丹 ×1（持有 ${p.pills.wenmai}）</option>`] : []),
+      ...((p.pills && p.pills.xisui > 0) ? [`<option value="xisui">洗髓灵液 ×1（持有 ${p.pills.xisui}）</option>`] : []),
+      ...(p.bag || []).map((it, idx) => `<option value="${idx}">[${it.gradeName}${it.kind === 'gongfa' ? '功法' : '法宝'}] ${GameUtils.escapeHtml(it.name)}${it.element ? `(${it.element})` : ''}</option>`)
+    ];
 
     if (ui.npcModalTab === 'bio') {
       const bio = npc.biography || [];
       document.getElementById('npc-modal-body').innerHTML = `
         ${tabsHtml}
-        <div class="bio-list" style="max-height:280px; overflow-y:auto;">
+        <div class="npc-bio-relations" style="margin-bottom:8px;">${relationsBoxHtml}</div>
+        <div class="bio-list" style="max-height:260px; overflow-y:auto;">
           ${bio.length === 0 ? '<div class="muted-note">暂无重大生平节点记录。</div>' : bio.map(b => `
             <div class="bio-item"><span class="log-year">[第${b.year}年]</span>${fn.linkifyNarrativeText(b.text)}</div>
           `).join('')}
         </div>
       `;
     } else {
-      const masterHtml = npc.relations.masterId ? fn.renderEntityIdLink(npc.relations.masterId) : '无';
-      const npcSpouseIds = (Array.isArray(npc.relations.spouseIds) && npc.relations.spouseIds.length > 0)
-        ? npc.relations.spouseIds
-        : (npc.relations.spouseId ? [npc.relations.spouseId] : []);
-      const spouseHtml = npcSpouseIds.length > 0 ? npcSpouseIds.map(id => fn.renderEntityIdLink(id)).join('、') : '无';
-      const appHtml = npc.relations.apprenticeIds.length > 0 ? npc.relations.apprenticeIds.map(id => fn.renderEntityIdLink(id)).join('、') : '无';
-      const enemyHtml = npc.relations.enemyIds.length > 0 ? npc.relations.enemyIds.map(id => fn.renderEntityIdLink(id)).join('、') : '无';
       const npcGfMatch = vis.statsVisible && npc.gongfa && GameEngine.isItemElementMatched(npc, npc.gongfa);
       const npcFbMatch = vis.statsVisible && npc.fabao && GameEngine.isItemElementMatched(npc, npc.fabao);
-      const pojingGiftKey = GameEngine.getPojingKeyForRealm(p.realmIndex);
-      const pojingGiftCount = GameEngine.getPojingCount(p, p.realmIndex);
-      const giftOptions = [
-        ...(pojingGiftCount > 0 ? [`<option value="${pojingGiftKey}">${GameConfig.PILLS[pojingGiftKey].name} ×1（当前持有 ${pojingGiftCount}）</option>`] : []),
-        ...((p.pills && p.pills.wenmai > 0) ? [`<option value="wenmai">温脉丹 ×1（当前持有 ${p.pills.wenmai}）</option>`] : []),
-        ...((p.pills && p.pills.xisui > 0) ? [`<option value="xisui">洗髓灵液 ×1（当前持有 ${p.pills.xisui}）</option>`] : []),
-        ...(p.bag || []).map((it, idx) => `<option value="${idx}">[${it.gradeName}${it.kind === 'gongfa' ? '功法' : '法宝'}] ${GameUtils.escapeHtml(it.name)}${it.element ? `(${it.element})` : ''}</option>`)
-      ];
 
       const dsNpc = !vis.statsVisible ? GameEngine.estimateCombatThreat(p, npc) : null;
       const dsDesc = dsNpc
         ? (dsNpc.unreadable
-          ? `<span style="color:var(--crimson-text);">神识难测（深不可测）</span>`
-          : `<span style="color:${dsNpc.tone === 'jade' ? 'var(--jade-text)' : (dsNpc.tone === 'gold' ? 'var(--gold-bright)' : 'var(--crimson-text)')}">${dsNpc.verdictText}（估约 ${GameUtils.formatNumber(dsNpc.estPower)}）</span>`)
+          ? `<span style="color:var(--crimson-text);">神识难测</span>`
+          : `<span style="color:${dsNpc.tone === 'jade' ? 'var(--jade-text)' : (dsNpc.tone === 'gold' ? 'var(--gold-bright)' : 'var(--crimson-text)')}">${dsNpc.verdictText}（约${GameUtils.formatNumber(dsNpc.estPower)}）</span>`)
         : vis.powerText;
 
       document.getElementById('npc-modal-body').innerHTML = `
         ${tabsHtml}
-        ${sect && sect.saintChildId === npc.id ? `<div class="tag tag-gold" style="margin-bottom:6px; display:inline-block;">${fn.renderSectLink(sect)}当代圣子（享双倍分红 · 破境+10%）</div>` : ''}
-        ${(npc.bounty || 0) > 0 ? `<div class="tag tag-danger" style="margin-bottom:6px; display:inline-block;">天机血榜悬赏：${npc.bounty} 煞气</div>` : ''}
-        ${p.fatedRivalId === npc.id ? `<div class="tag tag-danger" style="margin-bottom:6px; display:inline-block;">命定宿敌（大境界相近，随时可能邀战或截胡）</div>` : ''}
-        ${npc.formerSectTitle ? `<div class="tag tag-warn" style="margin-bottom:6px; display:inline-block;">${npc.formerSectTitle}</div>` : ''}
-        ${npc.isSecludedAncestor ? `<div class="tag tag-danger" style="margin-bottom:6px; display:inline-block;">闭死关中</div>` : ''}
-        <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--text-secondary); margin-bottom:6px;">
-          <span>私人好感：<strong style="color:${bond >= 60 ? 'var(--jade-text)' : (bond <= -30 ? 'var(--crimson-text)' : 'var(--gold-bright)')}">${bond}</strong></span>
-          <span style="color:${sameLoc ? 'var(--jade-text)' : 'var(--amber-text)'};">所在地：${fn.renderLocationLink(npc.regionId, npc.tileIndex, `${rName}·${tName}`, npc.id)}${sameLoc ? ' (同格)' : ''}</span>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; font-size:0.92rem; color:var(--text-secondary); margin-bottom:6px;">
+          <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+            <span>好感：<strong style="color:${bond >= 60 ? 'var(--jade-text)' : (bond <= -30 ? 'var(--crimson-text)' : 'var(--gold-bright)')}">${bond}</strong></span>
+            ${sect && sect.saintChildId === npc.id ? `<span class="tag tag-gold">${fn.renderSectLink(sect)}圣子</span>` : ''}
+            ${(npc.bounty || 0) > 0 ? `<span class="tag tag-danger">血榜${npc.bounty}</span>` : ''}
+            ${p.fatedRivalId === npc.id ? `<span class="tag tag-danger">命定宿敌</span>` : ''}
+            ${npc.formerSectTitle ? `<span class="tag tag-warn">${npc.formerSectTitle}</span>` : ''}
+            ${npc.isSecludedAncestor ? `<span class="tag tag-danger">闭死关</span>` : ''}
+          </div>
+          <span style="color:${sameLoc ? 'var(--jade-text)' : 'var(--amber-text)'};">📍 ${fn.renderLocationLink(npc.regionId, npc.tileIndex, `${rName}·${tName}`, npc.id)}${sameLoc ? ' (同格)' : ''}</span>
         </div>
         <div class="npc-detail-grid">
           <div class="stat-box"><div class="stat-label">境界</div><div class="stat-value gold">${vis.realmText}</div></div>
-          <div class="stat-box"><div class="stat-label">${vis.statsVisible ? '实时战力' : '神识估测战力'}</div><div class="stat-value ${vis.statsVisible ? 'gold' : ''}">${dsDesc}</div></div>
+          <div class="stat-box"><div class="stat-label">${vis.statsVisible ? '战力' : '神识估测'}</div><div class="stat-value ${vis.statsVisible ? 'gold' : ''}">${dsDesc}</div></div>
           <div class="stat-box"><div class="stat-label">灵根</div><div class="stat-value cyan">${vis.rootText}</div></div>
-          <div class="stat-box"><div class="stat-label">体质倍率</div><div class="stat-value">${vis.physiqueText}</div></div>
-          <div class="stat-box"><div class="stat-label">随身灵石</div><div class="stat-value jade">${vis.statsVisible ? GameUtils.formatNumber(npc.spiritStones || 0) : '未探明'}</div></div>
-          <div class="stat-box"><div class="stat-label">门派贡献 / 破境丹</div><div class="stat-value">${vis.statsVisible ? `${npc.sectId ? `${npc.sectContribution || 0}贡献` : '无门派'} / ${npc.pojingCount || 0}枚` : '未探明'}</div></div>
-          <div class="stat-box"><div class="stat-label">年龄 / 寿元</div><div class="stat-value">${vis.ageText}</div></div>
-          <div class="stat-box"><div class="stat-label">当前状态</div><div class="stat-value">${npc.injuredYears > 0 ? `重伤(${npc.injuredYears}年)` : npc.status}</div></div>
-          <div class="stat-box"><div class="stat-label">善恶名声</div><div class="stat-value">${vis.moralityText}</div></div>
-          <div class="stat-box"><div class="stat-label">宗门忠诚</div><div class="stat-value">${vis.loyaltyText}</div></div>
+          <div class="stat-box"><div class="stat-label">体质</div><div class="stat-value">${vis.physiqueText}</div></div>
+          <div class="stat-box"><div class="stat-label">灵石</div><div class="stat-value jade">${vis.statsVisible ? GameUtils.formatNumber(npc.spiritStones || 0) : '未探明'}</div></div>
+          <div class="stat-box"><div class="stat-label">贡献 / 破境丹</div><div class="stat-value">${vis.statsVisible ? `${npc.sectId ? `${npc.sectContribution || 0}` : '散修'} / ${npc.pojingCount || 0}枚` : '未探明'}</div></div>
+          <div class="stat-box"><div class="stat-label">寿元</div><div class="stat-value">${vis.ageText}</div></div>
+          <div class="stat-box"><div class="stat-label">状态 / 名声</div><div class="stat-value">${npc.injuredYears > 0 ? `重伤(${npc.injuredYears}年)` : npc.status} · ${vis.moralityText}</div></div>
         </div>
-        <div class="equip-box" style="margin-top:6px;">
-          <div class="equip-row"><span class="muted-note">主修功法</span><span>${vis.gongfaText}${npcGfMatch ? '<span class="elem-match-badge">灵根契合</span>' : ''}</span></div>
-          <div class="equip-row"><span class="muted-note">本命法宝</span><span>${vis.fabaoText}${npcFbMatch ? '<span class="elem-match-badge">灵根契合</span>' : ''}</span></div>
-        </div>
-        <div class="equip-box" style="margin-top:6px;">
-          <div class="equip-row"><span class="muted-note">师尊 / 道侣</span><span>${masterHtml} / ${spouseHtml}</span></div>
-          <div class="equip-row"><span class="muted-note">亲传弟子</span><span>${appHtml}</span></div>
-          <div class="equip-row"><span class="muted-note">血仇死敌</span><span style="color:${npc.relations.enemyIds.length > 0 ? 'var(--crimson-text)' : 'inherit'}">${enemyHtml}</span></div>
-        </div>
-        ${sameLoc && giftOptions.length > 0 ? `
-          <div style="display:flex; gap:6px; align-items:center; margin-top:7px;">
-            <select id="npc-gift-select" class="select-field" style="flex:1; font-size:12px; padding:4px 8px;">${giftOptions.join('')}</select>
-            <button class="btn btn-sm btn-jade" onclick="GameUI.onGiftItemToNpc('${npc.id}')" ${!p.alive || npc.lastGiftYear === s.year ? 'disabled' : ''}>赠物</button>
+        <div class="npc-split-row">
+          <div class="equip-box" style="margin-bottom:0;">
+            <div class="equip-row"><span class="muted-note">主修功法</span><span>${vis.gongfaText}${npcGfMatch ? '<span class="elem-match-badge">契合</span>' : ''}</span></div>
+            <div class="equip-row"><span class="muted-note">本命法宝</span><span>${vis.fabaoText}${npcFbMatch ? '<span class="elem-match-badge">契合</span>' : ''}</span></div>
+            <div class="equip-row"><span class="muted-note">宗门忠诚</span><span>${vis.loyaltyText}</span></div>
           </div>
-        ` : ''}
+          <div class="npc-info-relations">${relationsBoxHtml}</div>
+        </div>
         ${!sameLoc ? (() => {
           const pCurTile = GameEngine.getTile(p.regionId, p.tileIndex);
           const inSameReg = p.regionId === npc.regionId;
@@ -140,6 +141,20 @@
           return `<div class="muted-note" style="color:var(--amber-text); margin-top:6px; display:flex; align-items:center; flex-wrap:wrap; gap:4px;"><span>需先前往目标所在地块（${fn.renderLocationLink(npc.regionId, npc.tileIndex, `${rName}·${tName}`, npc.id)}），方可互动。</span>${quickNavBtn}</div>`;
         })() : ''}
       `;
+    }
+
+    const giftBarEl = document.getElementById('npc-modal-giftbar');
+    if (giftBarEl) {
+      if (sameLoc && giftOptions.length > 0) {
+        giftBarEl.style.display = 'flex';
+        giftBarEl.innerHTML = `
+          <select id="npc-gift-select" class="select-field" style="flex:1; font-size:0.92rem; padding:4px 8px;">${giftOptions.join('')}</select>
+          <button class="btn btn-sm btn-jade" onclick="GameUI.onGiftItemToNpc('${npc.id}')" ${!p.alive || npc.lastGiftYear === s.year ? 'disabled' : ''}>赠物</button>
+        `;
+      } else {
+        giftBarEl.style.display = 'none';
+        giftBarEl.innerHTML = '';
+      }
     }
 
     const sameSectNpc = Boolean(p.sectId && npc.sectId && p.sectId === npc.sectId);
@@ -302,14 +317,14 @@
       ${!p.ascended ? `<button class="btn btn-jade" onclick="GameUI.onRewindYears(5)" ${rewindCount < 1 ? 'disabled' : ''}>时光倒流（重返 5 年前）</button>` : ''}
       ${!p.ascended ? `<button class="btn" onclick="GameUI.onRewindYears(10)" ${rewindCount < 1 ? 'disabled' : ''}>时光倒流（重返 10 年前）</button>` : ''}
       ${heirs.length > 0 && !p.ascended ? `<button class="btn btn-jade" onclick="GameUI.openHeirSelectionModal()">兵解传功 · 续写此世</button>` : ''}
-      <button class="btn btn-primary" onclick="GameUI.closeModal('gameover-modal'); GameUI.openCreateCharModal(false);">重新轮回（新世界）</button>
+      <button class="btn btn-primary" onclick="GameUI.startNewReincarnation()">重新轮回（新世界）</button>
     `;
     UI.openModal('gameover-modal');
     if (p.ascended) fn.triggerModalFx('breakthrough', 'gameover-modal');
   }
 
   function openHeirSelectionModal() {
-    UI.closeModal('gameover-modal');
+    UI.closeModal('gameover-modal', true);
     const heirs = GameEngine.getEligibleHeirs();
     document.getElementById('event-modal-title').textContent = '兵解传功 · 择定衣钵传人';
     document.getElementById('event-modal-body').innerHTML = `
@@ -327,7 +342,7 @@
       </div>
     `;
     document.getElementById('event-modal-footer').innerHTML =
-      `<button class="btn" onclick="GameUI.closeModal('event-modal'); GameUI.showGameOverModal();">返回</button>`;
+      `<button class="btn" onclick="GameUI.closeModal('event-modal', true); GameUI.showGameOverModal();">返回</button>`;
     UI.openModal('event-modal');
   }
 
@@ -362,27 +377,68 @@
     const p = GameEngine.getState().player;
     const isAtMarket = GameEngine.getTile(p.regionId, p.tileIndex).type === 'market';
     const backlash = GameEngine.isFabaoBacklash(p, p.fabao);
-
+    const pills = p.pills || {};
+    const filter = ui.bagFilter || 'all';
+    const rawBag = Array.isArray(p.bag) ? p.bag : [];
+    const bagEntries = rawBag.map((item, idx) => ({ item, idx })).filter(e => filter === 'all' || e.item.kind === filter);
+    const canUseWenmai = Boolean(p.alive && (pills.wenmai || 0) > 0 && (p.daoInjury || 0) > 0 && p.realmIndex <= 3);
+    const canUseXisui = Boolean(p.alive && (pills.xisui || 0) > 0);
     const gfMatched = Boolean(p.gongfa && GameEngine.isItemElementMatched(p, p.gongfa));
     const fbMatched = Boolean(p.fabao && GameEngine.isItemElementMatched(p, p.fabao));
+
     document.getElementById('bag-modal-title').textContent = `储物袋 · 灵石 ${GameUtils.formatNumber(p.spiritStones)}`;
     document.getElementById('bag-modal-body').innerHTML = `
-      <div style="font-size:12px; color:var(--gold-bright); font-weight:600; margin-bottom:5px;">当前穿戴槽位</div>
-      <div class="equip-box">
+      <div class="soft-box soft-box-gold" style="margin-bottom:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+          <strong style="color:var(--gold-bright); font-size:0.95rem;">丹药与奇珍</strong>
+          <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+            <span class="tag tag-gold">洗髓残片：${p.suixiShards || 0}/3</span>
+            ${(p.suixiShards || 0) >= 3 ? `<button class="btn btn-sm btn-primary" onclick="GameUI.onCombineSuixiShards(true)" ${!p.alive ? 'disabled' : ''}>合成洗髓灵液</button>` : ''}
+            <span class="tag tag-jade">天地法则道韵：${p.daoMarks || 0} 枚</span>
+          </div>
+        </div>
+        <div class="bag-elixir-grid">
+          ${['pojing_low', 'pojing_mid', 'pojing_high', 'pojing_supreme'].map(pk => `
+            <div class="bag-elixir-cell">
+              <span class="muted-note">${GameConfig.PILLS[pk].name}</span>
+              <b>${pills[pk] || 0} 枚</b>
+            </div>
+          `).join('')}
+          <div class="bag-elixir-cell">
+            <span class="muted-note">温脉丹</span>
+            <div style="display:flex; align-items:center; gap:5px;">
+              <b>${pills.wenmai || 0} 枚</b>
+              ${(pills.wenmai || 0) > 0 ? `<button class="btn btn-sm btn-jade" style="padding:1px 7px;" onclick="GameUI.onUseWenmaiPill()" ${!canUseWenmai ? 'disabled title="需处于元婴及以下且身负道伤时服用"' : ''}>服用</button>` : ''}
+            </div>
+          </div>
+          <div class="bag-elixir-cell">
+            <span class="muted-note">洗髓灵液/补天丹</span>
+            <div style="display:flex; align-items:center; gap:5px;">
+              <b>${pills.xisui || 0} 份</b>
+              ${(pills.xisui || 0) > 0 ? `<button class="btn btn-sm btn-jade" style="padding:1px 7px;" onclick="GameUI.openXisuiModal()" ${!canUseXisui ? 'disabled' : ''}>服用</button>` : ''}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div style="font-size:0.92rem; color:var(--gold-bright); font-weight:600; margin-bottom:4px;">当前穿戴槽位</div>
+      <div class="equip-box" style="margin-bottom:8px;">
         <div class="equip-row"><span><strong>主修功法：</strong><span class="${p.gongfa ? `grade-${p.gongfa.tier}` : 'muted-note'}">${GameEngine.formatItemShort(p.gongfa)}</span>${gfMatched ? '<span class="elem-match-badge">灵根契合</span>' : ''}</span>${p.gongfa ? `<button class="btn btn-sm" onclick="GameUI.onUnequip('gongfa')">卸下</button>` : ''}</div>
         <div class="equip-row" style="margin-top:4px;"><span><strong>本命法宝：</strong><span class="${p.fabao ? `grade-${p.fabao.tier}` : 'muted-note'}">${GameEngine.formatItemShort(p.fabao, p)}</span>${fbMatched ? '<span class="elem-match-badge">灵根契合</span>' : ''}</span>${p.fabao ? `<button class="btn btn-sm" onclick="GameUI.onUnequip('fabao')">卸下</button>` : ''}</div>
         ${backlash ? `<div class="muted-note" style="color:var(--crimson-text); margin-top:4px;">越阶反噬生效中：仅发挥 50% 战力加成，且战后必重伤！</div>` : ''}
       </div>
-      <div style="display:flex; justify-content:space-between; align-items:center; margin:6px 0;">
-        <span class="tag tag-gold">洗髓残片：${p.suixiShards || 0}/3</span>
-        ${(p.suixiShards || 0) >= 3 ? `<button class="btn btn-sm btn-primary" onclick="GameUI.onCombineSuixiShards(true)">合成洗髓灵液</button>` : ''}
-      </div>
-      <div style="display:flex; justify-content:space-between; align-items:center; margin:8px 0 5px;">
-        <span style="font-size:12px; color:var(--gold-bright); font-weight:600;">袋内闲置装备（${p.bag.length} 件）</span>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:5px;">
+        <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+          <span style="font-size:0.92rem; color:var(--gold-bright); font-weight:600;">闲置装备（${rawBag.length}）</span>
+          <button class="filter-btn ${filter === 'all' ? 'active' : ''}" onclick="GameUI.setBagFilter('all')">全部</button>
+          <button class="filter-btn ${filter === 'gongfa' ? 'active' : ''}" onclick="GameUI.setBagFilter('gongfa')">功法</button>
+          <button class="filter-btn ${filter === 'fabao' ? 'active' : ''}" onclick="GameUI.setBagFilter('fabao')">法宝</button>
+        </div>
         ${isAtMarket ? '<span class="tag tag-jade">位于坊市 · 可出售</span>' : '<span class="muted-note">前往坊市可出售</span>'}
       </div>
-      <div class="intel-select-list" style="max-height:250px;">
-        ${p.bag.length === 0 ? '<div class="muted-note" style="padding:12px; text-align:center;">储物袋空空如也。</div>' : p.bag.map((item, idx) => {
+      <div class="intel-select-list" style="max-height:220px;">
+        ${bagEntries.length === 0 ? `<div class="muted-note" style="padding:12px; text-align:center;">${rawBag.length === 0 ? '储物袋暂无闲置装备。' : '当前筛选分类下暂无闲置装备。'}</div>` : bagEntries.map(({ item, idx }) => {
           const sellPrice = GameEngine.getSellPrice(item);
           const wouldBacklash = item.kind === 'fabao' && GameEngine.isFabaoBacklash(p, item);
           const matched = GameEngine.isItemElementMatched(p, item);
@@ -402,11 +458,46 @@
       </div>
     `;
     document.getElementById('bag-modal-footer').innerHTML = `
-      ${isAtMarket && p.bag.length > 0 ? `<button class="btn btn-jade" onclick="GameUI.onSellAllBag(true)">一键出售全部</button>` : ''}
+      ${isAtMarket && rawBag.length > 0 ? `<button class="btn btn-jade" onclick="GameUI.onSellAllBag(true)">一键出售全部</button>` : ''}
       <button class="btn" onclick="GameUI.closeModal('bag-modal')">关闭</button>
     `;
     UI.openModal('bag-modal');
     fn.applyPendingEventWriteLock();
+  }
+
+  function openSettingsModal() {
+    const isDay = ui.currentTheme === 'day';
+    const fontOpts = [
+      { id: 'md', label: '标准' },
+      { id: 'lg', label: '偏大' },
+      { id: 'xl', label: '特大' }
+    ];
+    document.getElementById('settings-modal-body').innerHTML = `
+      <div class="soft-box" style="margin-bottom:10px;">
+        <div style="font-weight:700; color:var(--ink-heavy); margin-bottom:6px;">字号缩放（全端同步生效）</div>
+        <div style="display:flex; gap:7px; flex-wrap:wrap;">
+          ${fontOpts.map(f => `<button class="btn btn-sm ${ui.fontScale === f.id ? 'btn-primary' : ''}" onclick="GameUI.setFontScale('${f.id}')">${f.label}</button>`).join('')}
+        </div>
+      </div>
+      <div class="soft-box" style="margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div>
+          <div style="font-weight:700; color:var(--ink-heavy);">界面昼夜主题</div>
+          <div class="muted-note">当前：${isDay ? '素白宣纸（昼间）' : '玄夜墨韵（夜间）'}</div>
+        </div>
+        <button class="btn btn-sm btn-jade" onclick="GameUI.toggleTheme(); GameUI.openSettingsModal();">${isDay ? '切换玄夜墨韵' : '切换素白宣纸'}</button>
+      </div>
+      <div class="soft-box soft-box-gold">
+        <div style="font-weight:700; color:var(--gold-bright); margin-bottom:6px;">存档管理与系统</div>
+        <div style="display:flex; gap:7px; flex-wrap:wrap;">
+          <button class="btn btn-sm btn-primary" onclick="GameUI.closeModal('settings-modal'); GameUI.openSaveSlotsModal(true);">存档槽位管理</button>
+          <button class="btn btn-sm" onclick="GameUI.onExportSave()">导出存档 (.json)</button>
+          <button class="btn btn-sm" onclick="GameUI.onTriggerImport()">导入存档 (.json)</button>
+          <button class="btn btn-sm btn-danger" onclick="GameUI.closeModal('settings-modal'); GameUI.showTitleScreen();">返回标题画面</button>
+        </div>
+      </div>
+    `;
+    document.getElementById('settings-modal-footer').innerHTML = `<button class="btn btn-primary" onclick="GameUI.closeModal('settings-modal')">完成</button>`;
+    UI.openModal('settings-modal');
   }
 
   function openFoundSectModal() {
@@ -480,6 +571,10 @@
   }
 
   function showBattleModal(title, enemy, battleRes, enemyFirst = false, fromArchive = false) {
+    if (fromArchive) fn.pushModalReturnAnchor();
+    if (battleRes && typeof battleRes.attackerIsPlayer === 'boolean') {
+      enemyFirst = !battleRes.attackerIsPlayer;
+    }
     const p = GameEngine.getState().player;
     const isDead = !p.alive;
     const enemyLink = UI.renderNpcInspectLink(enemy);
@@ -551,10 +646,12 @@
   function showSectDraftModal(draftEvent) {
     const p = GameEngine.getState().player;
     const sect = GameEngine.getSect(p.sectId);
+    if (!p.sectId || !sect || !sect.alive) return;
     const enemySect = draftEvent.enemySect || (draftEvent.enemySectId ? GameEngine.getSect(draftEvent.enemySectId) : null);
     const vg = draftEvent.vanguard || (draftEvent.vanguardId ? GameEngine.getNpcById(draftEvent.vanguardId) : null);
     const inSec = Boolean(draftEvent.inSeclusion);
     GameEngine.setPendingEvent('draft', {
+      sectId: sect.id,
       atkSectId: draftEvent.atkSect ? draftEvent.atkSect.id : draftEvent.atkSectId,
       defSectId: draftEvent.defSect ? draftEvent.defSect.id : draftEvent.defSectId,
       enemySectId: enemySect ? enemySect.id : draftEvent.enemySectId,
@@ -936,48 +1033,80 @@
     const fmtRoster = (list) => (Array.isArray(list) && list.length > 0)
       ? list.map(r => `${GameUtils.escapeHtml(r.name)}(${GameUtils.escapeHtml(r.realmText || '')})`).join('、')
       : '无';
-    const phase2Summary = p1.isSuppression
-      ? '第一阶段已分出高下，未进入常规军团消耗战。'
-      : `攻方底蕴 ${GameUtils.formatNumber(p2.atkBase || 0)} × 发挥 ${p2.atkRoll || 1} → 终盘 ${GameUtils.formatNumber(p2.atkFinal || 0)} 🆚 守方底蕴 ${GameUtils.formatNumber(p2.defBase || 0)}${(p2.allyNames && p2.allyNames.length > 0) ? `（盟友 ${p2.allyNames.map(a => GameUtils.escapeHtml(a)).join('、')} 助阵）` : ''} × 阵法 ${p2.defArrayMult || 1} × 发挥 ${p2.defRoll || 1} → 终盘 ${GameUtils.formatNumber(p2.defFinal || 0)}`;
-    const phase3Summary = `攻方阵亡 ${atkDeadList.length} 人${atkDeadList.length > 0 ? `（${atkDeadList.map(n => GameUtils.escapeHtml(n)).join('、')}）` : ''}；守方阵亡 ${defDeadList.length} 人${defDeadList.length > 0 ? `（${defDeadList.map(n => GameUtils.escapeHtml(n)).join('、')}）` : ''}；${p3.plunder > 0 ? `缴获底蕴 +${GameUtils.formatNumber(p3.plunder)}` : '未发生底蕴掠夺'}${p3.playerContrib > 0 ? `；主角获战功贡献 +${p3.playerContrib}` : ''}`;
+
+    const atkFinal = Math.max(0, Number(p2.atkFinal || 0));
+    const defFinal = Math.max(0, Number(p2.defFinal || 0));
+    const sumPow = Math.max(1, atkFinal + defFinal);
+    const atkPct = Math.max(8, Math.min(92, Math.round((atkFinal / sumPow) * 100)));
+    const pSectId = s && s.player ? s.player.sectId : null;
+    const pSect = pSectId ? GameEngine.getSect(pSectId) : null;
+    const pSectName = pSect ? pSect.name : '';
+    const isDefSide = Boolean(pSectName && h.defName === pSectName);
+    const playerSideWon = pSectName ? (isDefSide ? !h.atkWins : (h.atkName === pSectName ? h.atkWins : h.atkWins)) : Boolean(h.atkWins);
+
+    const atkFormula = p1.isSuppression
+      ? '巅峰压制决胜'
+      : `底蕴 ${GameUtils.formatNumber(p2.atkBase || 0)} × 发挥 ${p2.atkRoll || 1}`;
+    const defAllyNote = (p2.allyNames && p2.allyNames.length > 0) ? `（盟友 ${p2.allyNames.map(a => GameUtils.escapeHtml(a)).join('、')}）` : '';
+    const defFormula = p1.isSuppression
+      ? '大阵/守军未及展开'
+      : `底蕴 ${GameUtils.formatNumber(p2.defBase || 0)}${defAllyNote} × 阵法 ${p2.defArrayMult || 1} × 发挥 ${p2.defRoll || 1}`;
 
     ui.currentEventModalKind = fromArchive ? 'war_report_view' : null;
     ui.eventModalShowingPending = false;
     document.getElementById('event-modal-title').textContent = `${h.reportTypeLabel || '宗门大战军报'} · ${h.regionName}·${h.tileName}（天元 ${rep.year} 年）`;
     document.getElementById('event-modal-body').innerHTML = fn.linkifyNarrativeText(`
-      <div class="soft-box soft-box-gold" style="margin-bottom:8px;">
-        <div><b>交战双方：</b>【${GameUtils.escapeHtml(h.atkName)}】 🆚 【${GameUtils.escapeHtml(h.defName)}】 <span class="tag tag-gold" style="margin-left:4px;">${GameUtils.escapeHtml(h.reportTypeLabel || '攻城破阵战')}</span></div>
-        <div class="muted-note" style="margin-top:3px;">最终结局：<b style="color:${h.atkWins ? 'var(--jade-text)' : 'var(--crimson-text)'};">${GameUtils.escapeHtml(h.outcomeLabel)}</b></div>
+      <div class="soft-box ${playerSideWon ? 'soft-box-jade' : 'soft-box-danger'}" style="margin-bottom:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+          <div><b>【${GameUtils.escapeHtml(h.atkName)}】</b> 🆚 <b>【${GameUtils.escapeHtml(h.defName)}】</b></div>
+          <span class="tag ${h.atkWins ? 'tag-gold' : 'tag-jade'}">${GameUtils.escapeHtml(h.reportTypeLabel || '攻城破阵战')}</span>
+        </div>
+        <div style="margin-top:5px; font-size:13px; font-weight:700; color:${playerSideWon ? 'var(--jade-text)' : 'var(--crimson-text)'};">
+          战局定论：${GameUtils.escapeHtml(h.outcomeLabel)}
+        </div>
+        <div class="muted-note" style="margin-top:3px; font-size:11.5px;">${GameUtils.escapeHtml(rep.reasonSummary || p1.note || '')}</div>
       </div>
-      <div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px;">
-        <div class="soft-box">
-          <div style="font-weight:700; color:var(--cyan-text); font-size:12px; margin-bottom:4px;">第一阶段 · 参战与顶尖对决</div>
-          <div class="muted-note" style="font-size:11.5px; line-height:1.5;">
-            <div>攻方主将：${GameUtils.escapeHtml(p1.atkRep || '无')}</div>
-            <div>守方主将：${GameUtils.escapeHtml(p1.defRep || '无')}</div>
-            ${Array.isArray(p1.atkRoster) ? `<div>攻方出战(${p1.atkRoster.length})：${fmtRoster(p1.atkRoster)}</div>` : ''}
-            ${Array.isArray(p1.defRoster) ? `<div>守方出战(${p1.defRoster.length})：${fmtRoster(p1.defRoster)}</div>` : ''}
-            <div style="margin-top:3px;">${GameUtils.escapeHtml(p1.note || '')}</div>
+
+      <div class="soft-box" style="margin-bottom:10px;">
+        <div class="war-power-compare">
+          <div class="war-power-side">
+            <div class="muted-note">攻方 · ${GameUtils.escapeHtml(h.atkName)}</div>
+            <div class="war-power-num" style="color:var(--crimson-text);">${GameUtils.formatNumber(atkFinal)}</div>
+            <div class="muted-note" style="font-size:11px;">${atkFormula}</div>
+          </div>
+          <div class="war-power-vs">VS</div>
+          <div class="war-power-side" style="text-align:right;">
+            <div class="muted-note">守方 · ${GameUtils.escapeHtml(h.defName)}</div>
+            <div class="war-power-num" style="color:var(--jade-text);">${GameUtils.formatNumber(defFinal)}</div>
+            <div class="muted-note" style="font-size:11px;">${defFormula}</div>
           </div>
         </div>
-        <div class="soft-box">
-          <div style="font-weight:700; color:var(--gold-bright); font-size:12px; margin-bottom:4px;">第二阶段 · 兵阵对抗明细</div>
-          <div class="muted-note" style="font-size:11.5px; line-height:1.5;">${phase2Summary}</div>
+        <div class="war-power-bar" title="攻防终盘战力对比">
+          <div class="war-power-fill-atk" style="width:${atkPct}%;"></div>
+          <div class="war-power-fill-def" style="width:${100 - atkPct}%;"></div>
         </div>
-        <div class="soft-box">
-          <div style="font-weight:700; color:var(--amber-text); font-size:12px; margin-bottom:4px;">第三阶段 · 战损与掠夺清算</div>
-          <div class="muted-note" style="font-size:11.5px; line-height:1.5;">${phase3Summary}</div>
+        <div style="display:flex; justify-content:space-between; gap:8px; margin-top:6px; font-size:11.5px;" class="muted-note">
+          <span>阵亡：攻 ${atkDeadList.length} / 守 ${defDeadList.length} · 重伤 ${injuredList.length}</span>
+          <span>${p3.plunder > 0 ? `缴获底蕴 +${GameUtils.formatNumber(p3.plunder)}` : '未夺底蕴'}${p3.playerContrib > 0 ? ` · 战功 +${p3.playerContrib}` : ''}</span>
         </div>
       </div>
-      <div class="soft-box soft-box-cyan" style="margin-top:8px; font-size:11.5px; line-height:1.55;">
-        <div>• <b>战果复盘：</b>${GameUtils.escapeHtml(rep.reasonSummary || '')}</div>
-        ${p4.postActionText ? `<div>• <b>战后去向：</b>${GameUtils.escapeHtml(p4.postActionText)}</div>` : ''}
-        <div>• <b>重伤名单：</b>${injuredList.length > 0 ? injuredList.map(n => GameUtils.escapeHtml(n)).join('、') : '无'}</div>
-      </div>
+
+      <details class="war-details-fold">
+        <summary>展开完整参战名录、主将对决与战损去向（攻亡 ${atkDeadList.length} · 守亡 ${defDeadList.length} · 重伤 ${injuredList.length}）</summary>
+        <div class="war-details-body">
+          <div><b>• 第一阶段（主将与阵前锋芒）：</b>攻方主将 ${GameUtils.escapeHtml(p1.atkRep || '无')} 🆚 守方主将 ${GameUtils.escapeHtml(p1.defRep || '无')}${p1.note ? `（${GameUtils.escapeHtml(p1.note)}）` : ''}</div>
+          ${Array.isArray(p1.atkRoster) ? `<div><b>• 攻方出战 (${p1.atkRoster.length}人)：</b>${fmtRoster(p1.atkRoster)}</div>` : ''}
+          ${Array.isArray(p1.defRoster) ? `<div><b>• 守方出战 (${p1.defRoster.length}人)：</b>${fmtRoster(p1.defRoster)}</div>` : ''}
+          <div><b>• 攻方阵亡：</b>${atkDeadList.length > 0 ? atkDeadList.map(n => GameUtils.escapeHtml(n)).join('、') : '无'}</div>
+          <div><b>• 守方阵亡：</b>${defDeadList.length > 0 ? defDeadList.map(n => GameUtils.escapeHtml(n)).join('、') : '无'}</div>
+          <div><b>• 重伤休整：</b>${injuredList.length > 0 ? injuredList.map(n => GameUtils.escapeHtml(n)).join('、') : '无'}</div>
+          ${p4.postActionText ? `<div><b>• 战后去向：</b>${GameUtils.escapeHtml(p4.postActionText)}</div>` : ''}
+        </div>
+      </details>
     `);
     const remQueue = !fromArchive && s && Array.isArray(s.pendingWarReportQueue) ? s.pendingWarReportQueue.length : 0;
     const returnBtn = fromArchive
-      ? `<button class="btn" onclick="GameUI.openWarReportArchiveModal(true)">返回军报库</button>`
+      ? `<button class="btn" onclick="GameUI.openWarHistoryModal('wars', true)">返回战史</button>`
       : '';
     document.getElementById('event-modal-footer').innerHTML = fromArchive
       ? `${returnBtn}<button class="btn btn-primary" onclick="GameUI.closeModal('event-modal')">关闭</button>`
@@ -986,58 +1115,74 @@
     fn.triggerModalFx('combat', 'event-modal');
   }
 
-  function openWarReportArchiveModal(isReturnNav = false) {
-    if (!isReturnNav) ui.modalReturnStack = [];
+  function openWarHistoryModal(tab = 'wars', isReturnNav = false) {
+    const activeTab = tab === 'battles' ? 'battles' : 'wars';
+    if (!isReturnNav) fn.pushModalReturnAnchor();
     const s = GameEngine.getState();
-    const list = (s && Array.isArray(s.recentWarReports)) ? s.recentWarReports : [];
-    ui.currentEventModalKind = 'war_archive';
+    const p = s.player;
+    const warList = (s && Array.isArray(s.recentWarReports)) ? s.recentWarReports : [];
+    const battleList = (s && Array.isArray(s.recentBattleLogs)) ? s.recentBattleLogs : [];
+    ui.currentEventModalKind = `war_history:${activeTab}`;
     ui.eventModalShowingPending = false;
-    document.getElementById('event-modal-title').textContent = `宗门往期军报档案馆（${list.length}/30）`;
-    document.getElementById('event-modal-body').innerHTML = `
-      <p class="muted-note">收录近 30 场宗门攻城破阵、野战遭遇与山门迎敌详实战报，点击任意战报可随时原样复盘。</p>
-      <div class="intel-select-list" style="max-height:360px;">
-        ${list.length === 0 ? '<div class="muted-note" style="padding:16px; text-align:center;">暂无宗门军报档案。</div>' : list.map((rep, idx) => {
-          const h = rep.header || {};
-          return `
-            <div class="intel-row" style="gap:8px; padding:7px 9px;">
-              <div style="flex:1; min-width:0;">
-                <div><span class="log-year">[第${rep.year}年]</span> <span class="tag tag-gold" style="font-size:10px;">${GameUtils.escapeHtml(h.reportTypeLabel || '宗门战')}</span> <b>${GameUtils.escapeHtml(h.atkName || '')}</b> 🆚 <b>${GameUtils.escapeHtml(h.defName || '')}</b></div>
-                <div class="muted-note" style="font-size:11.5px; margin-top:2px;">${GameUtils.escapeHtml(h.regionName || '')}·${GameUtils.escapeHtml(h.tileName || '')} ｜ <span style="color:${h.atkWins ? 'var(--jade-text)' : 'var(--amber-text)'};">${GameUtils.escapeHtml(h.outcomeLabel || '')}</span></div>
-              </div>
-              <button class="btn btn-sm btn-primary" onclick="GameUI.onShowWarReportByIdx(${idx})">重温军报</button>
-            </div>
-          `;
-        }).join('')}
+    document.getElementById('event-modal-title').textContent = '往期战史档案';
+    const tabsHtml = `
+      <div class="sub-tab-bar" style="margin-bottom:8px;">
+        <button class="sub-tab-btn ${activeTab === 'wars' ? 'active' : ''}" onclick="GameUI.switchWarHistoryTab('wars')">宗门军报 (${warList.length}/30)</button>
+        <button class="sub-tab-btn ${activeTab === 'battles' ? 'active' : ''}" onclick="GameUI.switchWarHistoryTab('battles')">个人战绩 (${battleList.length}/20)</button>
       </div>
     `;
-    document.getElementById('event-modal-footer').innerHTML = `<button class="btn btn-primary" onclick="GameUI.closeModal('event-modal')">关闭</button>`;
+    const listHtml = activeTab === 'wars'
+      ? (warList.length === 0
+          ? '<div class="muted-note" style="padding:16px; text-align:center;">暂无宗门军报档案。</div>'
+          : warList.map((rep, idx) => {
+              const h = rep.header || {};
+              return `
+                <div class="intel-row" style="gap:8px; padding:7px 9px;">
+                  <div style="flex:1; min-width:0;">
+                    <div><span class="log-year">[第${rep.year}年]</span> <span class="tag tag-gold" style="font-size:10px;">${GameUtils.escapeHtml(h.reportTypeLabel || '宗门战')}</span> <b>${GameUtils.escapeHtml(h.atkName || '')}</b> 🆚 <b>${GameUtils.escapeHtml(h.defName || '')}</b></div>
+                    <div class="muted-note" style="font-size:11.5px; margin-top:2px;">${GameUtils.escapeHtml(h.regionName || '')}·${GameUtils.escapeHtml(h.tileName || '')} ｜ <span style="color:${h.atkWins ? 'var(--jade-text)' : 'var(--amber-text)'};">${GameUtils.escapeHtml(h.outcomeLabel || '')}</span></div>
+                  </div>
+                  <button class="btn btn-sm btn-primary" onclick="GameUI.onShowWarReportByIdx(${idx})">重温军报</button>
+                </div>
+              `;
+            }).join(''))
+      : (battleList.length === 0
+          ? '<div class="muted-note" style="padding:16px; text-align:center;">暂无个人斗法记录。</div>'
+          : battleList.map((b, idx) => {
+              const eFirst = typeof b.attackerIsPlayer === 'boolean' ? !b.attackerIsPlayer : Boolean(b.enemyFirst);
+              const leftName = eFirst ? (b.enemyName || '强敌') : p.name;
+              const rightName = eFirst ? p.name : (b.enemyName || '强敌');
+              return `
+                <div class="intel-row" style="gap:8px; padding:7px 9px;">
+                  <div style="flex:1; min-width:0;">
+                    <div><span class="log-year">[第${b.year}年]</span> <span class="tag ${b.playerWon ? 'tag-jade' : 'tag-danger'}" style="font-size:10px;">${b.playerWon ? '胜' : '负'}</span> <b>${GameUtils.escapeHtml(b.title || '斗法战报')}</b></div>
+                    <div class="muted-note" style="font-size:11.5px; margin-top:2px;">对手：${GameUtils.escapeHtml(b.enemyName || '')}（${GameUtils.escapeHtml(b.enemyRealmText || '')} · ${GameUtils.escapeHtml(b.enemySectName || '散修')}）｜ ${GameUtils.escapeHtml(leftName)} ${GameUtils.formatNumber(b.atkFinal || 0)} vs ${GameUtils.escapeHtml(rightName)} ${GameUtils.formatNumber(b.defFinal || 0)}</div>
+                  </div>
+                  <button class="btn btn-sm btn-primary" onclick="GameUI.onReplayBattleLog(${idx})">复盘战报</button>
+                </div>
+              `;
+            }).join(''));
+
+    document.getElementById('event-modal-body').innerHTML = `
+      ${tabsHtml}
+      <p class="muted-note">${activeTab === 'wars' ? '收录近 30 场宗门攻城破阵、野战遭遇与山门迎敌详实战报，点击可原样复盘。' : '记录近 20 场主角生死搏杀与切磋论道全程归因与战利品，点击可原样回看当时战报。'}</p>
+      <div class="intel-select-list" style="max-height:340px;">${listHtml}</div>
+    `;
+    const retBtn = ui.modalReturnStack.length > 0 ? `<button class="btn" onclick="GameUI.goBackEventModal()">返回</button>` : '';
+    document.getElementById('event-modal-footer').innerHTML = `${retBtn}<button class="btn btn-primary" onclick="GameUI.closeModal('event-modal')">关闭</button>`;
     UI.openModal('event-modal');
   }
 
+  function switchWarHistoryTab(tab) {
+    openWarHistoryModal(tab, true);
+  }
+
+  function openWarReportArchiveModal(isReturnNav = false) {
+    openWarHistoryModal('wars', isReturnNav);
+  }
+
   function openBattleHistoryModal(isReturnNav = false) {
-    if (!isReturnNav) fn.pushModalReturnAnchor();
-    const s = GameEngine.getState();
-    const list = (s && Array.isArray(s.recentBattleLogs)) ? s.recentBattleLogs : [];
-    ui.currentEventModalKind = 'battle_archive';
-    ui.eventModalShowingPending = false;
-    document.getElementById('event-modal-title').textContent = `个人斗法战绩录（${list.length}/20）`;
-    document.getElementById('event-modal-body').innerHTML = `
-      <p class="muted-note">记录近 20 场主角生死搏杀与切磋论道全程归因与摸尸收获，点击可原样回看当时战报。</p>
-      <div class="intel-select-list" style="max-height:360px;">
-        ${list.length === 0 ? '<div class="muted-note" style="padding:16px; text-align:center;">暂无个人斗法记录。</div>' : list.map((b, idx) => `
-          <div class="intel-row" style="gap:8px; padding:7px 9px;">
-            <div style="flex:1; min-width:0;">
-              <div><span class="log-year">[第${b.year}年]</span> <span class="tag ${b.playerWon ? 'tag-jade' : 'tag-danger'}" style="font-size:10px;">${b.playerWon ? '胜' : '负'}</span> <b>${GameUtils.escapeHtml(b.title || '斗法战报')}</b></div>
-              <div class="muted-note" style="font-size:11.5px; margin-top:2px;">对手：${GameUtils.escapeHtml(b.enemyName || '')}（${GameUtils.escapeHtml(b.enemyRealmText || '')} · ${GameUtils.escapeHtml(b.enemySectName || '散修')}）｜ 终盘 ${GameUtils.formatNumber(b.atkFinal || 0)} vs ${GameUtils.formatNumber(b.defFinal || 0)}</div>
-            </div>
-            <button class="btn btn-sm btn-primary" onclick="GameUI.onReplayBattleLog(${idx})">复盘战报</button>
-          </div>
-        `).join('')}
-      </div>
-    `;
-    const retBtn = ui.modalReturnStack.length > 0 ? `<button class="btn" onclick="GameUI.openPlayerBioModal(true)">返回</button>` : '';
-    document.getElementById('event-modal-footer').innerHTML = `${retBtn}<button class="btn btn-primary" onclick="GameUI.closeModal('event-modal')">关闭</button>`;
-    UI.openModal('event-modal');
+    openWarHistoryModal('battles', isReturnNav);
   }
 
   function showAiSurrenderModal(offer) {
@@ -1141,21 +1286,28 @@
     const pool = GameEngine.getExpeditionPoolForDispatch(p.sectId, regionId);
     const tTile = GameEngine.getTile(regionId, targetTileIndex);
     const plan = GameEngine.evaluateWarPlan(p.sectId, regionId, targetTileIndex, mission);
+    const remoteAllowed = pool.remotePool.filter(x => x.canCross);
+    const remoteDisallowed = pool.remotePool.filter(x => !x.canCross);
     const defaultIds = pool.localPool.length > 0
       ? pool.localPool.slice(0, 6).map(x => x.id)
-      : (pool.remotePool.filter(x => x.canCross).slice(0, 1).map(x => x.id));
+      : remoteAllowed.slice(0, 1).map(x => x.id);
     const defaultSet = new Set(defaultIds);
-    const initWithPlayer = Boolean((p.role === '长老' || p.role === '太上长老') && mission === 'attack' && (p.regionId === regionId || (p.realmIndex || 0) >= 2));
+    const playerCrossBlocked = p.regionId !== regionId && (p.realmIndex || 0) <= 1;
+    const initWithPlayer = Boolean(!playerCrossBlocked && (p.role === '长老' || p.role === '太上长老') && mission === 'attack');
     const initCost = GameEngine.getExpeditionCostBreakdown(p.sectId, regionId, mission, { selectedNpcIds: defaultIds, includePlayer: initWithPlayer });
+    const allSelectable = [...pool.localPool, ...remoteAllowed];
+    const initSelectedPow = allSelectable.reduce((acc, it) => acc + (defaultSet.has(it.id) ? (it.power || 0) : 0), 0)
+      + (initWithPlayer ? GameEngine.calcCombatPower(p) : 0);
+    const initTotalHead = defaultIds.length + (initWithPlayer ? 1 : 0);
 
     const renderPoolRow = (it, isRemote) => {
       const disabled = isRemote && !it.canCross;
       const checked = !disabled && defaultSet.has(it.id);
       const badge = isRemote
         ? (disabled ? `<span class="tag tag-danger" style="font-size:10px;">${it.blockReason}</span>` : (it.willInjureOnCross ? '<span class="tag tag-warn" style="font-size:10px;">结丹跨洲重伤2年</span>' : '<span class="tag tag-jade" style="font-size:10px;">安全跨洲</span>'))
-        : '<span class="tag tag-jade" style="font-size:10px;">本地 0 票价</span>';
+        : '<span class="tag tag-jade" style="font-size:10px;">本地0票价</span>';
       return `
-        <label class="intel-row" style="padding:5px 8px; cursor:${disabled ? 'not-allowed' : 'pointer'}; opacity:${disabled ? '0.55' : '1'};">
+        <label class="intel-row" style="padding:5px 8px; cursor:${disabled ? 'not-allowed' : 'pointer'}; opacity:${disabled ? '0.6' : '1'};">
           <span style="display:flex; align-items:center; gap:6px; font-size:12px;">
             <input type="checkbox" class="dispatch-npc-chk" value="${it.id}" data-power="${it.power}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="GameUI.onUpdateDispatchSelection('${p.sectId}', '${regionId}', '${mission}')">
             <b>${GameUtils.escapeHtml(it.name)}</b>（${it.role} · ${it.realmText} · 战力 ${GameUtils.formatNumber(it.power)}）
@@ -1168,39 +1320,51 @@
     document.getElementById('event-modal-title').textContent = mission === 'defend' ? `调兵协防 · ${tTile ? tTile.name : ''}` : `点将出征 · ${tTile ? tTile.name : ''}`;
     document.getElementById('event-modal-body').innerHTML = `
       ${plan ? `
-        <div class="soft-box ${plan.blocked ? 'soft-box-danger' : 'soft-box-cyan'}" style="margin-bottom:8px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-            <strong style="color:${plan.blocked ? 'var(--crimson-text)' : 'var(--cyan-text)'}; font-size:12.5px;">长老军议 · 军师 ${GameUtils.escapeHtml(plan.advisorName)}（${plan.advisorRole}）</strong>
+        <div class="soft-box ${plan.blocked ? 'soft-box-danger' : 'soft-box-cyan'} dispatch-summary-bar">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span style="font-size:12px;"><b style="color:${plan.blocked ? 'var(--crimson-text)' : 'var(--cyan-text)'};">${GameUtils.escapeHtml(plan.advisorName)}（${plan.advisorRole}）</b> · ${plan.blocked ? '<span style="color:var(--crimson-text);">路线受阻/门槛未足</span>' : `${GameUtils.escapeHtml(plan.startTileName || '')} → ${GameUtils.escapeHtml(plan.targetTileName || '')}（约<b>${plan.etaYears || 1}年</b>）`}</span>
             <span class="tag ${plan.blocked ? 'tag-danger' : 'tag-gold'}">${plan.rating}</span>
           </div>
-          <div class="muted-note" style="font-size:11.5px; line-height:1.5;">
-            <div>• <b>军师建言：</b>${GameUtils.escapeHtml(plan.advisorText || '')}</div>
-            <div>• <b>行军路线：</b>${plan.blocked ? `<span style="color:var(--crimson-text);">受阻/门槛未足</span>` : `${GameUtils.escapeHtml(plan.startTileName || '')} → ${GameUtils.escapeHtml(plan.targetTileName || '')}（约 <b>${plan.etaYears || 1} 年</b>抵阵 · 围城需 1~3 年）`}</div>
-            <div>• <b>敌方估值：</b>${mission === 'defend' ? '侦知来犯敌军' : `敌防线${plan.intelUnlocked ? '' : '(迷雾估值)'}`} <b>${GameUtils.formatNumber(plan.estDefPow || 0)}</b></div>
-            ${plan.fogWarning ? `<div style="color:var(--amber-text);">• <b>迷雾提示：</b>${GameUtils.escapeHtml(plan.fogWarning)}</div>` : ''}
+          <div class="muted-note dispatch-summary-line2">
+            <span>敌估值${mission === 'defend' ? '' : (plan.intelUnlocked ? '(已探明)' : '(迷雾)')} <b>${GameUtils.formatNumber(plan.estDefPow || 0)}</b></span>
+            <span>· ${GameUtils.escapeHtml(plan.advisorText || '')}${plan.fogWarning ? `（${GameUtils.escapeHtml(plan.fogWarning)}）` : ''}</span>
           </div>
         </div>
       ` : ''}
-      <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; margin-bottom:8px;">
-        <div class="soft-box">
-          <div style="font-weight:700; color:var(--jade-text); font-size:12px; margin-bottom:4px;">已在目标洲本地驻军 (${pool.localPool.length} · 0 传送费)</div>
-          <div class="intel-select-list" style="max-height:150px;">
-            ${pool.localPool.length === 0 ? '<div class="muted-note">目标洲暂无空闲驻军</div>' : pool.localPool.map(it => renderPoolRow(it, false)).join('')}
+
+      <div class="dispatch-scroll-area">
+        <div class="dispatch-pool-grid">
+          <div class="soft-box">
+            <div style="font-weight:700; color:var(--jade-text); font-size:12px; margin-bottom:4px;">目标洲本地驻军 (${pool.localPool.length} · 0 票价)</div>
+            <div style="display:flex; flex-direction:column; gap:4px;">
+              ${pool.localPool.length === 0 ? '<div class="muted-note">目标洲暂无空闲驻军</div>' : pool.localPool.map(it => renderPoolRow(it, false)).join('')}
+            </div>
+          </div>
+          <div class="soft-box">
+            <div style="font-weight:700; color:var(--amber-text); font-size:12px; margin-bottom:4px;">老家 / 他洲增援 (${remoteAllowed.length} · ${GameUtils.formatNumber(pool.unitTpCost)}/人起)</div>
+            <div style="display:flex; flex-direction:column; gap:4px;">
+              ${remoteAllowed.length === 0 ? '<div class="muted-note">他洲暂无可跨洲战力</div>' : remoteAllowed.map(it => renderPoolRow(it, true)).join('')}
+            </div>
           </div>
         </div>
-        <div class="soft-box">
-          <div style="font-weight:700; color:var(--amber-text); font-size:12px; margin-bottom:4px;">老家 / 他洲增援 (${pool.remotePool.length} · 机票 ${GameUtils.formatNumber(pool.unitTpCost)}/人起)</div>
-          <div class="intel-select-list" style="max-height:150px;">
-            ${pool.remotePool.length === 0 ? '<div class="muted-note">他洲暂无空闲战力</div>' : pool.remotePool.map(it => renderPoolRow(it, true)).join('')}
-          </div>
-        </div>
+        ${remoteDisallowed.length > 0 ? `
+          <details class="dispatch-disallowed-fold">
+            <summary>炼气 / 筑基弟子禁止跨洲征调（已折叠 ${remoteDisallowed.length} 人）</summary>
+            <div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
+              ${remoteDisallowed.map(it => renderPoolRow(it, true)).join('')}
+            </div>
+          </details>
+        ` : ''}
       </div>
-      <label style="display:flex; align-items:center; gap:6px; font-size:12px; margin:6px 0; cursor:pointer;">
-        <input type="checkbox" id="dispatch-with-player" ${initWithPlayer ? 'checked' : ''} onchange="GameUI.onUpdateDispatchSelection('${p.sectId}', '${regionId}', '${mission}')" />
-        <span>主角亲自随军押阵（${p.regionId !== regionId ? ((p.realmIndex || 0) <= 1 ? '<span style="color:var(--crimson-text);">炼气/筑基禁跨洲</span>' : '跨洲需按人头计传送费') : '同洲随军'}）</span>
-      </label>
-      <div id="dispatch-live-breakdown" class="soft-box soft-box-gold" style="font-size:11.5px;">
-        出征费用汇总：开拔费 <b>${GameUtils.formatNumber(initCost.baseWarCost)}</b> + 跨洲机票 <b>${GameUtils.formatNumber(initCost.crossTpCost)}</b>（跨洲 ${initCost.crossCount} 人 · 本地 ${initCost.localCount} 人）＝ 共需 <b style="color:var(--gold-bright);">${GameUtils.formatNumber(initCost.warCost)}</b> 灵石
+
+      <div class="dispatch-sticky-bar">
+        <label style="display:flex; align-items:center; gap:6px; font-size:12px; margin-bottom:5px; cursor:${playerCrossBlocked ? 'not-allowed' : 'pointer'}; opacity:${playerCrossBlocked ? '0.6' : '1'};">
+          <input type="checkbox" id="dispatch-with-player" ${initWithPlayer ? 'checked' : ''} ${playerCrossBlocked ? 'disabled' : ''} onchange="GameUI.onUpdateDispatchSelection('${p.sectId}', '${regionId}', '${mission}')" />
+          <span>主角亲自随军押阵（${p.regionId !== regionId ? (playerCrossBlocked ? '<span style="color:var(--crimson-text);">炼气/筑基禁跨洲</span>' : '跨洲按人头计传送费') : '同洲随军'}）</span>
+        </label>
+        <div id="dispatch-live-breakdown" class="soft-box soft-box-gold" style="font-size:11.5px; padding:7px 10px;">
+          已选 <b>${initTotalHead}</b> 人（总战力 <b>${GameUtils.formatNumber(initSelectedPow)}</b>）｜ 开拔 <b>${GameUtils.formatNumber(initCost.baseWarCost)}</b> + 机票 <b>${GameUtils.formatNumber(initCost.crossTpCost)}</b>（跨洲${initCost.crossCount}/本地${initCost.localCount}）＝ <b style="color:var(--gold-bright);">${GameUtils.formatNumber(initCost.warCost)}</b> 灵石
+        </div>
       </div>
     `;
     document.getElementById('event-modal-footer').innerHTML = `
@@ -1463,6 +1627,6 @@
   }
 
 
-  Object.assign(UI, { setNpcModalTab, openNpcModal, openPlayerBioModal, showGameOverModal, openHeirSelectionModal, openBagModal, openFoundSectModal, openXisuiModal, openChildZhuazhouModal, openClanFamilyModal, showWarReportModal, openWarReportArchiveModal, openBattleHistoryModal, openAbdicateModal, openDispatchExpeditionModal, openGarrisonTransferModal });
+  Object.assign(UI, { setNpcModalTab, openNpcModal, openPlayerBioModal, showGameOverModal, openHeirSelectionModal, openBagModal, openSettingsModal, openFoundSectModal, openXisuiModal, openChildZhuazhouModal, openClanFamilyModal, showWarReportModal, openWarHistoryModal, switchWarHistoryTab, openWarReportArchiveModal, openBattleHistoryModal, openAbdicateModal, openDispatchExpeditionModal, openGarrisonTransferModal });
   Object.assign(fn, { renderBattleAttributionHtml, showAdventureModal, showSecretConflictModal, showConfrontationModal, showBattleModal, showWealthAmbushModal, showSectDraftModal, showSectTournamentModal, showMinorTribulationModal, showBountyModal, showHaremJealousyModal, showAiSurrenderModal, showDesperateSiegeModal, showSectUltimatumModal, showGateDefenseModal, showProactiveMasterModal, showProactiveApprenticeModal, showNpcVisitModal });
 })(window.GameUI);

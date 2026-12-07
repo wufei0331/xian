@@ -781,6 +781,7 @@ function main() {
     'getMarketPojingList',
     'getMarketStockForRegion',
     'getSecretLayerPreview',
+    'getSectRankings',
     'popNextPendingWarReport',
     'pushWarReport',
     'recallExpedition',
@@ -793,11 +794,25 @@ function main() {
     'onExchangeContributionToStones',
     'onRecallExpedition',
     'onReplayBattleLog',
+    'onSectMemberSearch',
     'onShowWarReportByIdx',
     'onUpdateDispatchSelection',
     'openBattleHistoryModal',
     'openGarrisonTransferModal',
-    'openWarReportArchiveModal'
+    'openRegionRankings',
+    'openSettingsModal',
+    'openWarHistoryModal',
+    'openWarReportArchiveModal',
+    'setBagFilter',
+    'setFontScale',
+    'setMarketSubTab',
+    'setRankingRegion',
+    'setRankingSort',
+    'setSectMemberFilter',
+    'setSectMemberSort',
+    'setSectSubTab',
+    'switchWarHistoryTab',
+    'startNewReincarnation'
   ];
   const pairs = [
     ['GameConfig', bakConfigKeys, Object.keys(curFull.win.GameConfig || {}).sort(), []],
@@ -968,7 +983,13 @@ function main() {
   uiVM.GameUI.switchRightTab('facility');
   uiVM.GameUI.switchCenterTab('rogue');
   uiVM.GameUI.switchCenterTab('chronicle');
+  uiVM.GameUI.switchCenterTab('ranking');
+  uiVM.GameUI.setRankingSort('members');
+  uiVM.GameUI.openRegionRankings(uiVM.GameEngine.getRegionConfigs()[0].id);
   uiVM.GameUI.switchCenterTab('map');
+  uiVM.GameUI.openWarHistoryModal('wars');
+  uiVM.GameUI.switchWarHistoryTab('battles');
+  uiVM.GameUI.closeModal('event-modal');
   uiVM.GameUI.openBagModal();
   uiVM.GameUI.openClanFamilyModal();
   uiVM.GameUI.openPlayerBioModal();
@@ -1251,11 +1272,210 @@ function main() {
 
   // 校验 UI 军报档案馆与个人战绩弹窗渲染无异常
   uiVM.GameEngine.pushWarReport(ws.recentWarReports[0], false);
+  uiVM.GameUI.openWarHistoryModal('wars');
+  uiVM.GameUI.switchWarHistoryTab('battles');
   uiVM.GameUI.openWarReportArchiveModal();
   uiVM.GameUI.onShowWarReportByIdx(0);
   uiVM.GameUI.openBattleHistoryModal();
   uiVM.GameUI.openDispatchExpeditionModal(wSect.regionId, testTargetIdx, 'attack');
   uiVM.GameUI.openGarrisonTransferModal(wSect.regionId, wSect.homeTileIndex);
+
+  // 8k. 战报方位 attackerIsPlayer / battleLogId 精准回填 + 九州势力排行分洲过滤与迷雾防侧信道排序
+  const bPlayer = RGE.getState().player;
+  bPlayer.alive = true; bPlayer.realmIndex = 7; bPlayer.isPlayer = true;
+  const bNpcs = RGE.getState().npcs.filter(n => n.alive !== false && !n.isDead && !n.isSecludedAncestor);
+  const bNpc = bNpcs[0];
+  const bHunter = bNpcs[1];
+  bNpc.regionId = bPlayer.regionId; bNpc.tileIndex = bPlayer.tileIndex; bNpc.realmIndex = 0;
+  bHunter.regionId = bPlayer.regionId; bHunter.tileIndex = bPlayer.tileIndex; bHunter.realmIndex = 0;
+  const bResPlayerFirst = RGE.playerEngageNpc(bNpc.id, false, true);
+  assert(bResPlayerFirst && bResPlayerFirst.res && bResPlayerFirst.res.attackerIsPlayer === true && bResPlayerFirst.res.defenderIsPlayer === false && bResPlayerFirst.res.battleLogId,
+    '玩家先手战斗必须记录 attackerIsPlayer=true 与 battleLogId');
+  // 再次写入敌方先手袭击模拟：让 hunter 发起且调用 enrichLatestBattleLog 传入错误 enemyFirst 检验自动校正与按 battleLogId 精准回填
+  const bResEnemyFirst = RGE.resolveBountyHunter({ reward: 100, doubleCost: 99999999, hunterId: bHunter.id }, false);
+  assert(bResEnemyFirst && bResEnemyFirst.battleRes && bResEnemyFirst.battleRes.attackerIsPlayer === false && bResEnemyFirst.battleRes.defenderIsPlayer === true,
+    '敌方先手战斗必须记录 attackerIsPlayer=false 与 defenderIsPlayer=true');
+  const latestLog0 = RGE.getState().recentBattleLogs[0];
+  const olderLog1 = RGE.getState().recentBattleLogs[1];
+  assert(latestLog0.id === bResEnemyFirst.battleRes.battleLogId && latestLog0.enemyFirst === true, '敌方先手最新战报 enemyFirst 必须为 true');
+  assert(olderLog1.id === bResPlayerFirst.res.battleLogId && olderLog1.enemyFirst === false, '上一条玩家先手战报 enemyFirst 必须为 false');
+  RGE._fn.enrichLatestBattleLog('按ID精准回填标题', bResPlayerFirst.res, true);
+  assert(olderLog1.title === '按ID精准回填标题' && olderLog1.enemyFirst === false,
+    'enrichLatestBattleLog 必须按 battleLogId 精准命中旧战报并以 attackerIsPlayer 自动纠正 enemyFirst=false');
+  assert(latestLog0.title !== '按ID精准回填标题' && latestLog0.enemyFirst === true,
+    'enrichLatestBattleLog 命中旧 battleLogId 时不得误改最新[0]战报');
+  // 校验 showBattleModal 在 uiVM 复盘与传入相反 enemyFirst 时仍以 attackerIsPlayer 强制纠偏
+  const uiState = uiVM.GameEngine.getState();
+  uiState.player.alive = true; uiState.player.realmIndex = 7; uiState.player.isPlayer = true;
+  const uiNpcDuel = uiState.npcs.find(n => n.alive !== false && !n.isDead && !n.isSecludedAncestor);
+  uiNpcDuel.regionId = uiState.player.regionId; uiNpcDuel.tileIndex = uiState.player.tileIndex; uiNpcDuel.realmIndex = 0;
+  uiVM.GameEngine.playerEngageNpc(uiNpcDuel.id, false, true);
+  uiVM.GameUI.openWarHistoryModal('battles');
+  uiVM.GameUI.onReplayBattleLog(0);
+  const bHeaderHtml = uiVM.document.getElementById('event-modal-body').innerHTML;
+  assert(typeof bHeaderHtml === 'string' && bHeaderHtml.includes(uiState.player.name), '战报弹窗复盘渲染正常');
+  // 测试 showBattleModal 直接传入与 attackerIsPlayer 相反的 enemyFirst 参数时，左栏标签必须归属真攻方
+  const revTitle = '方位纠偏验证';
+  uiVM.GameUI._fn.showBattleModal(revTitle, uiNpcDuel, {
+    attackerIsPlayer: true, defenderIsPlayer: false,
+    atkBase: 100, defBase: 50, atkRoll: '1.00', defRoll: '1.00',
+    atkFinal: 11111, defFinal: 22222, summary: 'test'
+  }, true);
+  const leftFirstIdx = uiVM.document.getElementById('event-modal-body').innerHTML.indexOf(uiState.player.name);
+  const rightFirstIdx = uiVM.document.getElementById('event-modal-body').innerHTML.indexOf(uiNpcDuel.name);
+  assert(leftFirstIdx >= 0 && rightFirstIdx > leftFirstIdx, 'attackerIsPlayer=true 时即使调用方误传 enemyFirst=true，左侧也必须显示主角名');
+
+  // 九州势力排行回归校验
+  const rkState = RGE.getState();
+  rkState.player.sectId = null; rkState.player.role = '散修';
+  const rkRegs = rkState.regionConfigs;
+  const regA = rkRegs[0];
+  const regB = rkRegs[1];
+  const sameTierSects = rkState.sects.filter(s => s.alive && s.tier === rkState.sects[0].tier);
+  if (sameTierSects.length >= 2) {
+    const sx = sameTierSects[0], sy = sameTierSects[1];
+    sx.intelUnlocked = false; sy.intelUnlocked = false;
+    // 令 sx 仅保留在 regA 的 1 格且 1 名高战力成员，sy 在 regA 有 2 格且 2 名低战力成员，校验不按隐藏战力泄露排序
+    for (const r of rkRegs) {
+      for (const t of rkState.regions[r.id]) {
+        if (t.owner === sx.id && !(t.regionId === sx.regionId && t.index === sx.homeTileIndex)) t.owner = null;
+        if (t.owner === sy.id && !(t.regionId === sy.regionId && t.index === sy.homeTileIndex)) t.owner = null;
+      }
+    }
+    const extraTileSy = rkState.regions[sy.regionId].find(t => !t.owner && !t.fixedNeutral);
+    if (extraTileSy) extraTileSy.owner = sy.id;
+    const sxMembers = rkState.npcs.filter(n => n.sectId === sx.id);
+    const syMembers = rkState.npcs.filter(n => n.sectId === sy.id);
+    if (sxMembers[0]) sxMembers[0].realmIndex = 7;
+    if (syMembers[0]) syMembers[0].realmIndex = 0;
+    const fogRanks = RGE.getSectRankings({ regionId: 'all', sortBy: 'power' });
+    const fx = fogRanks.find(x => x.sectId === sx.id);
+    const fy = fogRanks.find(x => x.sectId === sy.id);
+    assert(fx && fy && fx.exactVisible === false && fy.exactVisible === false, '未解锁宗门排行必须标记 exactVisible=false');
+    assert(!('powerValue' in fx) && !('_powerSortKey' in fx) && fx.powerDisplay.includes('???'), '未解锁宗门排行不得泄露精确数值');
+    assert(fogRanks.indexOf(fy) < fogRanks.indexOf(fx), '未解锁同阶宗门在战力排行中应按公开领地/人数破平，禁止通过精确战力侧信道把高战力但领地更少的 sx 排在 sy 之前');
+  }
+  // 分洲过滤 + 外洲驻军跨洲入榜校验
+  const outsiderSect = rkState.sects.find(s => s.alive && s.regionId === regB.id);
+  const outsiderNpc = rkState.npcs.find(n => n.sectId === outsiderSect.id && !n.isSecludedAncestor);
+  for (const n of rkState.npcs) {
+    if (n.sectId === outsiderSect.id && n.regionId === regA.id) n.regionId = regB.id;
+  }
+  for (const t of rkState.regions[regA.id]) {
+    if (t.owner === outsiderSect.id) t.owner = null;
+  }
+  const beforeOutRegA = RGE.getSectRankings({ regionId: regA.id, sortBy: 'members' });
+  assert(!beforeOutRegA.some(x => x.sectId === outsiderSect.id), '在目标洲无山门、领地且无驻军的外洲宗门不得出现在分洲排行中');
+  if (outsiderNpc) {
+    outsiderNpc.regionId = regA.id;
+    const afterOutRegA = RGE.getSectRankings({ regionId: regA.id, sortBy: 'members' });
+    const hitOut = afterOutRegA.find(x => x.sectId === outsiderSect.id);
+    assert(hitOut && hitOut.regionMembers >= 1, '有跨洲驻军的外洲宗门必须出现在该洲排行且正确统计 regionMembers');
+    for (let i = 1; i < afterOutRegA.length; i++) {
+      assert(afterOutRegA[i - 1].regionMembers >= afterOutRegA[i].regionMembers, '分洲按门人排序必须按 regionMembers 降序');
+    }
+  }
+
+  // 8l. 死亡后「重新轮回 / 兵解传功」闭环与「宗门征召拒召 / 僵尸 pendingEvent」自愈回归
+  const dVM = loadProjectIntoVM(TARGET_DIR);
+  const DGE = dVM.win.GameEngine;
+  const DUI = dVM.win.GameUI;
+  DUI.boot();
+  DGE.initWorld({ name: '轮回前世', gender: 'male', spiritStones: 50000 });
+  DUI._fn.enterGameView();
+
+  // 8l-1. 模拟死亡 -> 点击「重新轮回（新世界）」
+  const dst1 = DGE.getState();
+  const sOne = dst1.sects.find(s => s.alive);
+  const sTwo = dst1.sects.find(s => s.alive && s.id !== sOne.id);
+  const vgNpc = dst1.npcs.find(n => n.sectId === sTwo.id && !n.isSecludedAncestor);
+  dst1.player.alive = false;
+  dst1.player.deathReason = '测试渡劫坐化';
+  dst1.pendingEvent = { type: 'adventure', payload: { adv: { title: 'x', choices: [] } } };
+  dst1.pendingWarReport = { header: { atkName: 'a', defName: 'b' } };
+  dst1.pendingWarReportQueue = [{ header: { atkName: 'a', defName: 'b' } }];
+  DUI.showGameOverModal();
+  const goModalEl = dVM.win.document.getElementById('gameover-modal');
+  assert(goModalEl.classList.contains('open'), '死亡后必须打开 gameover-modal');
+  // 校验普通 closeModal('gameover-modal') 在死亡态保持拦截，防 Esc/误点遮罩关弹窗
+  DUI.closeModal('gameover-modal');
+  assert(goModalEl.classList.contains('open'), '死亡态普通 closeModal 仍须阻止误关 gameover-modal');
+  // 触发重新轮回 -> 创角确认
+  DUI.startNewReincarnation();
+  assert(!goModalEl.classList.contains('open'), '点击重新轮回必须立刻关闭 gameover-modal');
+  DUI.confirmCreateChar();
+  const dstNew = DGE.getState();
+  assert(!goModalEl.classList.contains('open'), '重新轮回进入主界面后 gameover-modal 不得残留打开');
+  assert(dstNew.player.alive === true && dstNew.pendingEvent === null && dstNew.pendingWarReport === null && dstNew.pendingWarReportQueue.length === 0,
+    '重新轮回后新主角必须存活且旧 pending 状态彻底清零');
+  DGE.stepOneYear({ skipSeclusionChecks: true });
+  DUI.renderAll();
+
+  // 8l-2. 模拟死亡 -> 兵解传功（传道）
+  const dst2 = DGE.getState();
+  const heirNpc = dst2.npcs.find(n => n.alive !== false && !n.isDead && !n.isSecludedAncestor);
+  heirNpc.age = 24; heirNpc.realmIndex = Math.max(1, heirNpc.realmIndex);
+  dst2.player.relations.apprenticeIds.push(heirNpc.id);
+  dst2.player.alive = false;
+  dst2.player.deathReason = '测试战死';
+  dst2.pendingWarReport = { header: { atkName: 'x', defName: 'y' } };
+  dst2.pendingWarReportQueue = [{ header: { atkName: 'x', defName: 'y' } }];
+  DUI.showGameOverModal();
+  assert(goModalEl.classList.contains('open'), '二周目死亡应打开 gameover-modal');
+  DUI.openHeirSelectionModal();
+  assert(!goModalEl.classList.contains('open'), '进入传功选人界面必须已关闭 gameover-modal');
+  DUI.onConfirmHeir(heirNpc.id);
+  const dstHeir = DGE.getState();
+  assert(!goModalEl.classList.contains('open'), '兵解传功确认后 gameover-modal 严禁残留');
+  assert(dstHeir.player.alive === true && dstHeir.player.name === heirNpc.name, '兵解传功必须切换为新主角并置 alive=true');
+  assert(dstHeir.pendingEvent === null && dstHeir.pendingWarReport === null && dstHeir.pendingWarReportQueue.length === 0 && dstHeir.lastDeathReport === null,
+    '兵解传功后必须彻底清空旧 pendingEvent / pendingWarReport / lastDeathReport');
+  DUI.closeModal('event-modal');
+  assert(!goModalEl.classList.contains('open'), '关闭传功捷报弹窗后不得重新弹出死亡弹窗');
+  DGE.stepOneYear({ skipSeclusionChecks: true });
+  DUI.renderAll();
+
+  // 8l-3. 宗门征召拒召被逐出 + 僵尸 pendingEvent 自愈不死锁
+  const draftState = DGE.getState();
+  const dp = draftState.player;
+  const dSect1 = draftState.sects.find(s => s.alive);
+  const dSect2 = draftState.sects.find(s => s.alive && s.id !== dSect1.id);
+  const dVg = draftState.npcs.find(n => n.sectId === dSect2.id && !n.isSecludedAncestor);
+  dp.sectId = dSect1.id; dp.role = '弟子';
+  DUI._fn.showSectDraftModal({ atkSect: dSect1, defSect: dSect2, enemySect: dSect2, vanguard: dVg, tileIdx: 0, inSeclusion: false });
+  assert(DGE.getPendingEvent() && DGE.getPendingEvent().type === 'draft', '征召弹窗打开后必须写入 draft pendingEvent');
+  DUI.onChooseDraft(false);
+  assert(dp.sectId === null && dp.role === '散修', '弟子拒召应被逐出宗门沦为散修');
+  assert(DGE.getPendingEvent() === null && !DUI._fn.hasPendingEvent(), '拒召被逐出后 pendingEvent 必须已彻底清理');
+
+  // 构造指向已脱离宗门的僵尸 draft 事件
+  DGE.setPendingEvent('draft', { sectId: dSect1.id, atkSectId: dSect1.id, defSectId: dSect2.id, enemySectId: dSect2.id, vanguardId: dVg ? dVg.id : null, tileIdx: 0, inSeclusion: false });
+  DUI.reopenPendingEvent();
+  assert(DGE.getPendingEvent() === null && !DUI._fn.gatePendingEvent(), '面对已脱离宗门的僵尸 draft 事件，reopenPendingEvent/gatePendingEvent 必须自动自愈清空，严禁死锁');
+
+  // 构造指向已不存在 NPC 的僵尸 npc_visit 事件
+  DGE.setPendingEvent('npc_visit', { npcId: 'npc_ghost_missing_999', visitType: 'gift_talk' });
+  DUI.reopenPendingEvent();
+  assert(DGE.getPendingEvent() === null && !DUI._fn.gatePendingEvent(), '面对无效 NPC 的僵尸 npc_visit 事件必须自动自愈清空');
+
+  // 测试 UI 新弹窗/二级页签在无头 VM 下全数零异常渲染
+  DUI.openSettingsModal();
+  DUI.setFontScale('lg');
+  DUI.setFontScale('md');
+  DUI.openBagModal();
+  DUI.setBagFilter('gongfa');
+  DUI.setBagFilter('all');
+  DUI.setMarketSubTab('treasure');
+  DUI.setMarketSubTab('tasks');
+  DUI.setMarketSubTab('pills');
+  DUI.setSectSubTab('members');
+  DUI.setSectMemberSort('power');
+  DUI.setSectMemberFilter('elite_root');
+  DUI.onSectMemberSearch('李');
+  DUI.setSectSubTab('war_garrison');
+  DUI.setSectSubTab('overview');
+  const dNpcCard = DGE.getState().npcs.find(n => n.alive !== false && !n.isDead);
+  if (dNpcCard) DUI.openNpcModal(dNpcCard.id);
 
   console.log('   [PASS] 专项回归校验全部通过');
 

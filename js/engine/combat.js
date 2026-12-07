@@ -615,7 +615,11 @@
       });
     }
     ctx.hooks.onBattleEnd.forEach(fn => fn({ attacker, defender, winner, outcomeType, isLethal }));
+    const battleLogId = (attacker.isPlayer || defender.isPlayer) && ctx.state ? GameUtils.nextId('bl') : null;
+    const attackerIsPlayer = Boolean(attacker.isPlayer);
+    const defenderIsPlayer = Boolean(defender.isPlayer);
     const duelResObj = {
+      battleLogId, attackerIsPlayer, defenderIsPlayer,
       atkBase, defBase, atkRoll: atkRoll.toFixed(2), defRoll: defRoll.toFixed(2),
       atkTrump, defTrump, atkCritMult: atkTrump ? atkCritMultVal : 1.0, defCritMult: defTrump ? defCritMultVal : 1.0,
       atkFinal, defFinal, winner, loser, outcomeType, summary, affixNotes, callHelpList, attribution
@@ -627,7 +631,7 @@
       const locReg = pObj ? GE.getRegionConfig(pObj.regionId) : null;
       if (!Array.isArray(ctx.state.recentBattleLogs)) ctx.state.recentBattleLogs = [];
       ctx.state.recentBattleLogs.unshift({
-        id: GameUtils.nextId('bl'),
+        id: battleLogId,
         year: ctx.state.year,
         title: isLethal ? `生死搏杀 · ${enemyEnt ? enemyEnt.name : '强敌'}` : `切磋论道 · ${enemyEnt ? enemyEnt.name : '同道'}`,
         locationName: `${locReg ? locReg.name : ''}·${locTile ? locTile.name : ''}`,
@@ -636,12 +640,15 @@
         enemyRealmText: enemyEnt ? GameUtils.formatRealm(enemyEnt.realmIndex || 0, enemyEnt.subStage || 0) : '未知',
         enemySectName: eSect ? eSect.name : '散修',
         isLethal: Boolean(isLethal),
-        enemyFirst: Boolean(!attacker.isPlayer),
+        attackerIsPlayer,
+        defenderIsPlayer,
+        enemyFirst: !attackerIsPlayer,
         outcomeType,
         playerWon: Boolean(winner && winner.isPlayer),
         atkFinal,
         defFinal,
         battleResSnapshot: {
+          battleLogId, attackerIsPlayer, defenderIsPlayer,
           atkBase, defBase,
           atkRoll: duelResObj.atkRoll, defRoll: duelResObj.defRoll,
           atkTrump, defTrump,
@@ -661,11 +668,24 @@
 
   function enrichLatestBattleLog(title, battleRes, enemyFirst = false) {
     if (!ctx.state || !Array.isArray(ctx.state.recentBattleLogs) || ctx.state.recentBattleLogs.length === 0) return;
-    const latest = ctx.state.recentBattleLogs[0];
-    if (!latest || !battleRes) return;
+    if (!battleRes) return;
+    const latest = (battleRes.battleLogId && ctx.state.recentBattleLogs.find(b => b.id === battleRes.battleLogId))
+      || ctx.state.recentBattleLogs[0];
+    if (!latest) return;
     if (title) latest.title = title;
-    latest.enemyFirst = Boolean(enemyFirst);
+    const resolvedEnemyFirst = typeof battleRes.attackerIsPlayer === 'boolean'
+      ? !battleRes.attackerIsPlayer
+      : Boolean(enemyFirst);
+    latest.enemyFirst = resolvedEnemyFirst;
+    if (typeof battleRes.attackerIsPlayer === 'boolean') {
+      latest.attackerIsPlayer = battleRes.attackerIsPlayer;
+      latest.defenderIsPlayer = Boolean(battleRes.defenderIsPlayer);
+    }
     if (latest.battleResSnapshot) {
+      if (typeof battleRes.attackerIsPlayer === 'boolean') {
+        latest.battleResSnapshot.attackerIsPlayer = battleRes.attackerIsPlayer;
+        latest.battleResSnapshot.defenderIsPlayer = Boolean(battleRes.defenderIsPlayer);
+      }
       if (battleRes.lootInfo) {
         latest.battleResSnapshot.lootInfo = {
           lootStones: battleRes.lootInfo.lootStones || 0,

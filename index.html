@@ -53,14 +53,14 @@
         <button class="nav-underline-btn active" id="tab-map-btn" onclick="GameUI.switchCenterTab('map')">四大洲舆图</button>
         <button class="nav-underline-btn" id="tab-rogue-btn" onclick="GameUI.switchCenterTab('rogue')">散修名录</button>
         <button class="nav-underline-btn" id="tab-chronicle-btn" onclick="GameUI.switchCenterTab('chronicle')">九州编年史</button>
+        <button class="nav-underline-btn" id="tab-ranking-btn" onclick="GameUI.switchCenterTab('ranking')">势力排行</button>
       </nav>
       <div class="masthead-right">
         <button class="btn btn-sm btn-danger pending-event-badge" id="pending-event-badge-btn" onclick="GameUI.reopenPendingEvent()" style="display:none;" title="你有未决重大事件，点击继续抉择">⚠️ 待决事件</button>
-        <button class="btn btn-sm" id="btn-my-sect-tab" onclick="GameUI.switchToPlayerSectTab()" style="display:none;">本宗</button>
-        <button class="btn btn-sm" onclick="GameUI.focusPlayerTile()">定位</button>
-        <button class="btn btn-sm" id="font-scale-btn" onclick="GameUI.cycleFontScale()" title="调节界面字号（标准/偏大/特大）">字·标准</button>
-        <button class="btn btn-sm" onclick="GameUI.openSaveSlotsModal(true)">存档</button>
-        <button class="theme-toggle-btn" id="header-theme-btn" onclick="GameUI.toggleTheme()" title="切换昼夜界面"></button>
+        <button class="btn btn-sm masthead-hide-mobile" id="btn-my-sect-tab" onclick="GameUI.switchToPlayerSectTab()" style="display:none;">本宗</button>
+        <button class="btn btn-sm masthead-hide-mobile" id="btn-focus-tile" onclick="GameUI.focusPlayerTile()">定位</button>
+        <button class="theme-toggle-btn theme-icon-only masthead-hide-mobile" id="header-theme-btn" onclick="GameUI.toggleTheme()" title="切换昼夜界面" aria-label="切换昼夜界面"></button>
+        <button class="btn btn-sm" id="header-settings-btn" onclick="GameUI.openSettingsModal()" title="存档、字号与界面设置">⚙ 设置</button>
       </div>
     </header>
 
@@ -75,6 +75,7 @@
       <button class="sub-tab-btn" data-mtab="logs" onclick="GameUI.switchCenterTab('logs')">大势</button>
       <button class="sub-tab-btn" data-mtab="rogue" onclick="GameUI.switchCenterTab('rogue')">散修</button>
       <button class="sub-tab-btn" data-mtab="chronicle" onclick="GameUI.switchCenterTab('chronicle')">编年</button>
+      <button class="sub-tab-btn" data-mtab="ranking" onclick="GameUI.switchCenterTab('ranking')">势力</button>
     </div>
 
     <div class="sheet-backdrop" id="sheet-backdrop" onclick="GameUI.closeMobileSheets()"></div>
@@ -87,7 +88,10 @@
       <main class="center-col" id="center-panel">
         <div class="center-body" id="center-body">
           <div id="map-view" style="display:flex; flex-direction:column; gap:10px; flex:1; min-height:0;">
-            <div class="region-tabs" id="region-tabs"></div>
+            <div class="region-tabs-bar">
+              <div class="region-tabs" id="region-tabs"></div>
+              <button class="btn btn-sm region-rank-jump-btn" id="region-rank-jump-btn" onclick="GameUI.openRegionRankings()" title="查看当前所视大洲的势力排行">本洲势力</button>
+            </div>
             <div class="map-grid" id="map-grid"></div>
             <div class="mobile-tile-strip" id="mobile-tile-strip"></div>
             <div class="center-log-box">
@@ -109,6 +113,7 @@
           </div>
           <div id="rogue-view" class="sub-directory" style="display:none;"></div>
           <div id="chronicle-view" class="sub-directory" style="display:none;"></div>
+          <div id="ranking-view" class="sub-directory" style="display:none;"></div>
         </div>
       </main>
 
@@ -123,11 +128,8 @@
 
     <nav class="mobile-dock" aria-label="手机底栏操控">
       <button class="dock-btn" id="dock-left-btn" onclick="GameUI.toggleMobileSheet('rail')">道途 · 我</button>
-      <div class="dock-center">
-        <button class="dock-year" id="dock-year-btn" onclick="GameUI.onPassOneYear()">过 1 年</button>
-        <button class="dock-seclude" id="dock-seclude-btn" onclick="GameUI.toggleSecludePop()">闭关/破境</button>
-      </div>
-      <button class="dock-btn" id="dock-right-btn" onclick="GameUI.toggleMobileSheet('inspector')">宗门 · 地界</button>
+      <button class="dock-btn dock-mid" id="dock-seclude-btn" onclick="GameUI.toggleSecludePop()">推演 · 闭关</button>
+      <button class="dock-btn" id="dock-right-btn" onclick="GameUI.toggleMobileSheet('inspector')">地界 · 宗门</button>
     </nav>
   </div>
 
@@ -140,6 +142,18 @@
       </div>
       <div class="modal-body" id="create-char-body"></div>
       <div class="modal-footer" id="create-char-footer"></div>
+    </div>
+  </div>
+
+  <!-- 系统设置弹窗（整合字号、主题与存档管理） -->
+  <div class="modal-backdrop" id="settings-modal">
+    <div class="modal-box" style="max-width:480px;">
+      <div class="modal-header">
+        <span class="modal-title">设置与存档</span>
+        <button class="modal-close" onclick="GameUI.closeModal('settings-modal')">×</button>
+      </div>
+      <div class="modal-body" id="settings-modal-body"></div>
+      <div class="modal-footer" id="settings-modal-footer"></div>
     </div>
   </div>
 
@@ -157,13 +171,14 @@
 
   <!-- NPC 详情（含列传切换、社交与链式历史回退）弹窗 -->
   <div class="modal-backdrop" id="npc-modal">
-    <div class="modal-box" style="max-width:550px;">
+    <div class="modal-box npc-modal-box">
       <div class="modal-header">
         <button class="btn btn-sm" id="npc-modal-back" style="display:none;" onclick="GameUI.goBackNpcModal()">← 返回</button>
         <span class="modal-title" id="npc-modal-title">修士详情</span>
         <button class="modal-close" onclick="GameUI.closeModal('npc-modal')">×</button>
       </div>
       <div class="modal-body" id="npc-modal-body"></div>
+      <div class="npc-gift-bar" id="npc-modal-giftbar" style="display:none;"></div>
       <div class="modal-footer" id="npc-modal-footer"></div>
     </div>
   </div>

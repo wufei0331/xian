@@ -22,10 +22,18 @@ window.GameUI = (() => {
     inGame: false,
     leftTab: 'main', // 'main' | 'status' | 'clan'
     rightTab: 'facility', // 'facility' | 'npcs' | 'sect'
+    marketSubTab: 'pills', // 'pills' | 'treasure' | 'tasks'
+    sectSubTab: 'overview', // 'overview' | 'tasks_vault' | 'members' | 'war_garrison'
+    sectMemberSort: 'role',
+    sectMemberFilter: 'all',
+    sectMemberSearch: '',
+    bagFilter: 'all',
     centerTab: 'map',
     logFilter: 'all',
     logMajorOnly: true,
     chronicleRegionFilter: 'all',
+    rankingRegionFilter: 'all',
+    rankingSortBy: 'power',
     intelSearchQuery: '',
     modalReturnStack: [],
     currentEventModalKind: null,
@@ -55,7 +63,7 @@ window.GameUI = (() => {
     FONT_LABELS: { md: '字·标准', lg: '字·偏大', xl: '字·特大' },
     SUN_ICON_SVG: '<svg class="ui-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
     MOON_ICON_SVG: '<svg class="ui-icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
-    SAFE_READONLY_ONCLICK_RE: /^GameUI\.(switch|selectTile|jumpToTile|focusPlayerTile|setLogFilter|toggleLogMajorOnly|setChronicleRegion|setTileNpcPage|setSectPage|setRoguePage|setTileFactionFilter|toggleFactionGroup|toggleExpandFactionGroup|openModal|closeModal|openNpcModal|goBackNpcModal|setNpcModalTab|openPlayerBioModal|openClanFamilyModal|openSectInspect|openMemorialModal|openChildInfoModal|openBagModal|openSaveSlotsModal|toggleMobileSheet|closeMobileSheets|openMobileAction|reopenPendingEvent|cycleFontScale|toggleTheme|goBackEventModal|onExportSave|onIntelSearch|showHallOfFameModal)/,
+    SAFE_READONLY_ONCLICK_RE: /^GameUI\.(switch|selectTile|jumpToTile|focusPlayerTile|setLogFilter|toggleLogMajorOnly|setChronicleRegion|setRankingRegion|setRankingSort|openRegionRankings|setTileNpcPage|setSectPage|setRoguePage|setMarketSubTab|setSectSubTab|setSectMemberSort|setSectMemberFilter|onSectMemberSearch|setBagFilter|setTileFactionFilter|toggleFactionGroup|toggleExpandFactionGroup|openModal|closeModal|openNpcModal|goBackNpcModal|setNpcModalTab|openPlayerBioModal|openClanFamilyModal|openSectInspect|openMemorialModal|openChildInfoModal|openBagModal|openSaveSlotsModal|openSettingsModal|openWarHistoryModal|switchWarHistoryTab|openWarReportArchiveModal|openBattleHistoryModal|onShowWarReportByIdx|onReplayBattleLog|toggleMobileSheet|closeMobileSheets|openMobileAction|reopenPendingEvent|cycleFontScale|setFontScale|toggleTheme|goBackEventModal|onExportSave|onIntelSearch|showHallOfFameModal)/,
     LINK_STOPLIST: new Set(['散修', '掌门', '长老', '弟子', '圣子', '宗门', '大能', '修士', '前辈', '道友', '太上长老', '太上老祖', '天劫', '心魔', '秘境', '坊市', '传送阵', '天机分楼']),
     cachedLookupSig: '',
     cachedLookupData: null
@@ -86,11 +94,18 @@ window.GameUI = (() => {
     applyFontScale(saved);
   }
 
+  function setFontScale(scale) {
+    const s = (scale === 'lg' || scale === 'xl') ? scale : 'md';
+    applyFontScale(s);
+    try { localStorage.setItem(ui.FONT_SCALE_KEY, s); } catch (_) {}
+    const sm = document.getElementById('settings-modal');
+    if (sm && sm.classList.contains('open') && UI.openSettingsModal) UI.openSettingsModal();
+  }
+
   function cycleFontScale() {
     const order = ['md', 'lg', 'xl'];
     const next = order[(order.indexOf(ui.fontScale) + 1) % order.length];
-    applyFontScale(next);
-    try { localStorage.setItem(ui.FONT_SCALE_KEY, next); } catch (_) {}
+    setFontScale(next);
   }
 
   function applyThemeAttr(theme) {
@@ -180,13 +195,17 @@ window.GameUI = (() => {
 
   function updateThemeButtons() {
     const isDay = ui.currentTheme === 'day';
-    const html = isDay
+    const titleHtml = isDay
       ? `${ui.MOON_ICON_SVG}<span>玄夜墨韵</span>`
       : `${ui.SUN_ICON_SVG}<span>素白宣纸</span>`;
+    const iconHtml = isDay ? ui.MOON_ICON_SVG : ui.SUN_ICON_SVG;
     const b1 = document.getElementById('title-theme-btn');
     const b2 = document.getElementById('header-theme-btn');
-    if (b1) b1.innerHTML = html;
-    if (b2) b2.innerHTML = html;
+    if (b1) b1.innerHTML = titleHtml;
+    if (b2) {
+      b2.innerHTML = iconHtml;
+      b2.title = isDay ? '切换玄夜墨韵主题' : '切换素白宣纸主题';
+    }
   }
 
   function toggleTheme() {
@@ -367,7 +386,7 @@ window.GameUI = (() => {
   function gatePendingEvent() {
     if (!hasPendingEvent()) return false;
     UI.reopenPendingEvent();
-    return true;
+    return hasPendingEvent();
   }
 
   function pushModalReturnAnchor() {
@@ -395,6 +414,10 @@ window.GameUI = (() => {
       UI.openClanFamilyModal(true);
     } else if (prev.kind === 'player_bio') {
       UI.openPlayerBioModal(true);
+    } else if (prev.kind === 'war_history:wars' || prev.kind === 'war_archive') {
+      UI.openWarHistoryModal('wars', true);
+    } else if (prev.kind === 'war_history:battles' || prev.kind === 'battle_archive') {
+      UI.openWarHistoryModal('battles', true);
     }
   }
 
@@ -407,9 +430,24 @@ window.GameUI = (() => {
       if (id === 'event-modal') updateEventModalBackBtn();
     }
   }
-  function closeModal(id) {
+  function resetModalAndPendingUiState() {
+    ui.modalReturnStack = [];
+    ui.eventModalShowingPending = false;
+    ui.currentEventModalKind = null;
+    ui.npcModalHistory = [];
+    ui.mobileSheet = null;
+    ['gameover-modal', 'event-modal', 'npc-modal', 'bag-modal', 'save-slots-modal', 'settings-modal', 'create-char-modal'].forEach(mid => {
+      const mel = document.getElementById(mid);
+      if (mel) mel.classList.remove('open');
+    });
+    updateEventModalBackBtn();
     const s = GameEngine.getState();
-    if (id === 'gameover-modal' && s && s.player && !s.player.alive) return;
+    if (s && s.player && s.player.alive) renderPendingEventBanner();
+  }
+
+  function closeModal(id, force = false) {
+    const s = GameEngine.getState();
+    if (id === 'gameover-modal' && !force && s && s.player && !s.player.alive) return;
     const el = document.getElementById(id);
     if (el) el.classList.remove('open');
     if (id === 'npc-modal') ui.npcModalHistory = [];
@@ -419,7 +457,7 @@ window.GameUI = (() => {
       ui.currentEventModalKind = null;
       updateEventModalBackBtn();
       renderPendingEventBanner();
-      if (s && s.player && !s.player.alive) {
+      if (!force && s && s.player && !s.player.alive) {
         const goEl = document.getElementById('gameover-modal');
         if (!goEl || !goEl.classList.contains('open')) UI.showGameOverModal();
       }
@@ -650,7 +688,7 @@ window.GameUI = (() => {
 
   // ================= 标题界面 & 多槽位存档管理 =================
 
-  Object.assign(UI, { cycleFontScale, toggleTheme, goBackEventModal, openModal, closeModal, renderNpcInspectLink, openSectInspect, openMemorialModal, openChildInfoModal, goBackNpcModal });
-  Object.assign(fn, { applyFontScale, initFontScale, applyThemeAttr, hexToRgbTuple, getSectTileWashRgb, getSectDayGradientCss, initTheme, updateThemeButtons, getReadableColor, getRootColor, triggerModalFx, renderGenderBadge, isReadonlyOnclick, hasPendingEvent, applyPendingEventWriteLock, renderPendingEventBanner, gatePendingEvent, pushModalReturnAnchor, updateEventModalBackBtn, renderPlayerLink, renderSectLink, renderLocationLink, renderNpcInlineLink, renderEntityIdLink, getEntityLookup, linkifyNarrativeText, showEventModal });
+  Object.assign(UI, { cycleFontScale, setFontScale, toggleTheme, goBackEventModal, openModal, closeModal, renderNpcInspectLink, openSectInspect, openMemorialModal, openChildInfoModal, goBackNpcModal });
+  Object.assign(fn, { applyFontScale, initFontScale, applyThemeAttr, hexToRgbTuple, getSectTileWashRgb, getSectDayGradientCss, initTheme, updateThemeButtons, getReadableColor, getRootColor, triggerModalFx, renderGenderBadge, isReadonlyOnclick, hasPendingEvent, applyPendingEventWriteLock, renderPendingEventBanner, gatePendingEvent, resetModalAndPendingUiState, pushModalReturnAnchor, updateEventModalBackBtn, renderPlayerLink, renderSectLink, renderLocationLink, renderNpcInlineLink, renderEntityIdLink, getEntityLookup, linkifyNarrativeText, showEventModal });
   return UI;
 })();

@@ -99,6 +99,7 @@
           const wRes = fn.executeSectWar(atkSect, defSect, atkSect.regionId, tileIdx, 0);
           warSummary = `<br><b>前线战报：</b>${wRes.summary}`;
         }
+        ctx.state.pendingEvent = null;
         GE.addLog(ctx.state.year, 'sect', `【闭关未成拒召】${p.name}因行功紧要未能破关驰援，宗门好感 -25，前线照常开战。`);
         GE.saveToStorage();
         return { fought: false, title: '闭关未成 · 拒召留守', msg: `你因功法行至紧要关头未能强行破关，宗门虽颇有微词（好感度 <b>-25</b>），但未夺你职位。${warSummary}` };
@@ -110,12 +111,15 @@
         const wRes = fn.executeSectWar(atkSect, defSect, atkSect.regionId, tileIdx, 0);
         warSummary = `<br><b>前线战报：</b>${wRes.summary}`;
       }
+      ctx.state.pendingEvent = null;
       GE.addLog(ctx.state.year, 'sect', `【抗命拒召】${p.name}拒绝宗门征召，好感 -40 并遭降职/逐出，前线照常开战！`);
       GE.saveToStorage();
       return { fought: false, title: '抗命拒召 · 宗门寒心', msg: `你临阵退缩拒绝出战，宗门好感度 <b>-40</b>，职位被剥夺（若原为弟子则直接逐出山门）！${warSummary}` };
     }
 
     if (!vanguard) {
+      ctx.state.pendingEvent = null;
+      GE.saveToStorage();
       return { fought: false, title: '前线休兵', msg: '敌军先锋已撤回营寨，此番战事暂歇。' };
     }
     if (isForceBreak) p._tempCombatMult = 0.85;
@@ -150,6 +154,7 @@
     }
     p.peakCombatPower = Math.max(p.peakCombatPower || 0, GE.calcCombatPower(p));
     battleRes.aftermath = (battleRes.aftermath || '') + warBonusMsg;
+    ctx.state.pendingEvent = null;
     fn.enrichLatestBattleLog('宗门征召 · 阵前斗将', battleRes, false);
     GE.saveToStorage();
     return { fought: true, title: '宗门征召 · 阵前斗将', enemy: vanguard, battleRes };

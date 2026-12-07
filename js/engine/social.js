@@ -1077,6 +1077,9 @@
     fn.registerKnownName(ctx.state.player);
     fn.assignFatedRival(true);
     ctx.state.pendingEvent = null;
+    ctx.state.pendingWarReport = null;
+    ctx.state.pendingWarReportQueue = [];
+    ctx.state.lastDeathReport = null;
     if (ctx.state.player.sectId) fn.rerankSect(ctx.state.player.sectId, true);
     GE.rebuildSpatialIndex();
     ctx.state.viewRegionId = ctx.state.player.regionId; ctx.state.selectedTileIndex = ctx.state.player.tileIndex;
