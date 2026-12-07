@@ -152,8 +152,8 @@ body[data-theme="night"] {
 :root { --ui-scale: 1; }
 html { font-size: calc(13px * var(--ui-scale, 1)); }
 html[data-font="md"] { --ui-scale: 1; }
-html[data-font="lg"] { --ui-scale: 1.12; }
-html[data-font="xl"] { --ui-scale: 1.24; }
+html[data-font="lg"] { --ui-scale: 1.16; }
+html[data-font="xl"] { --ui-scale: 1.32; }
 
 html, body {
   height: 100%;
@@ -162,12 +162,12 @@ html, body {
   background-size: 460px 460px;
   color: var(--ink-heavy);
   font-family: var(--font-sans);
-  font-size: 1rem;
   line-height: 1.58;
   overflow: hidden;
   -webkit-tap-highlight-color: transparent;
   transition: background-color 0.25s ease, color 0.2s ease;
 }
+body { font-size: 1rem; }
 
 #fx-canvas {
   position: fixed; inset: 0; width: 100%; height: 100%;

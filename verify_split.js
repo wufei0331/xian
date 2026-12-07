@@ -943,7 +943,21 @@ function main() {
     console.log(`   已扫描 UI 子模块 ${uiFiles.length} 个（动态目标符号 ${uiForbidden.size} 个）`);
   }
 
-  // 5d) 静态门禁：拦截 css/style.css、index.html 与 js/ui/*.js 中残留的业务 font-size: *px
+  // 5d) 静态门禁：拦截 css/style.css、index.html 与 js/ui/*.js 中残留的业务 font-size: *px，并确保 html 根字号唯一
+  const rawCss = fs.readFileSync(path.join(TARGET_DIR, 'css/style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const htmlFontRules = [];
+  for (const ruleMatch of rawCss.matchAll(/([^{}@]+)\{([^{}]*)\}/g)) {
+    const selectorList = ruleMatch[1].split(',').map(s => s.trim());
+    const body = ruleMatch[2];
+    if (/font-size\s*:/i.test(body) && selectorList.some(sel => /^html(?:\[.*\]|:root)?$/i.test(sel))) {
+      htmlFontRules.push(`${ruleMatch[1].trim()} { ${body.trim()} }`);
+    }
+  }
+  assert(
+    htmlFontRules.length === 1 && /calc\(\s*13px\s*\*\s*var\(--ui-scale\s*,\s*1\)\s*\)/.test(htmlFontRules[0]),
+    `css/style.css 中作用于 html 根节点的 font-size 规则必须唯一为 calc(13px * var(--ui-scale, 1))，实际命中 ${htmlFontRules.length} 条: ${htmlFontRules.join(' | ')}`
+  );
+
   const pxAuditTargets = [
     'css/style.css',
     'index.html',
@@ -1581,18 +1595,18 @@ function main() {
   const rootEl = dVM.win.document.documentElement;
   dVM.win.innerWidth = 1280;
   DUI.setFontScale('md');
-  assert(rootEl.getAttribute('data-font') === 'md' && rootEl.style.getPropertyValue('--ui-scale') === '1.0', '桌面 md 字号挂载异常');
+  assert(rootEl.getAttribute('data-font') === 'md' && rootEl.style.getPropertyValue('--ui-scale') === '1.0' && rootEl.style.fontSize === '13.00px', '桌面 md 字号挂载异常');
   DUI.setFontScale('lg');
-  assert(rootEl.getAttribute('data-font') === 'lg' && rootEl.style.getPropertyValue('--ui-scale') === '1.12', '桌面 lg 字号挂载异常');
+  assert(rootEl.getAttribute('data-font') === 'lg' && rootEl.style.getPropertyValue('--ui-scale') === '1.16' && rootEl.style.fontSize === '15.08px', '桌面 lg 字号挂载异常');
   DUI.setFontScale('xl');
-  assert(rootEl.getAttribute('data-font') === 'xl' && rootEl.style.getPropertyValue('--ui-scale') === '1.24', '桌面 xl 字号挂载异常');
+  assert(rootEl.getAttribute('data-font') === 'xl' && rootEl.style.getPropertyValue('--ui-scale') === '1.32' && rootEl.style.fontSize === '17.16px', '桌面 xl 字号挂载异常');
   dVM.win.innerWidth = 375;
   DUI.setFontScale('md');
-  assert(rootEl.style.getPropertyValue('--ui-scale') === '1.04', '手机 md 字号挂载异常');
+  assert(rootEl.style.getPropertyValue('--ui-scale') === '1.04' && rootEl.style.fontSize === '13.52px', '手机 md 字号挂载异常');
   DUI.setFontScale('lg');
-  assert(rootEl.style.getPropertyValue('--ui-scale') === '1.12', '手机 lg 字号挂载异常');
+  assert(rootEl.style.getPropertyValue('--ui-scale') === '1.12' && rootEl.style.fontSize === '14.56px', '手机 lg 字号挂载异常');
   DUI.setFontScale('xl');
-  assert(rootEl.style.getPropertyValue('--ui-scale') === '1.20', '手机 xl 字号挂载异常');
+  assert(rootEl.style.getPropertyValue('--ui-scale') === '1.20' && rootEl.style.fontSize === '15.60px', '手机 xl 字号挂载异常');
   dVM.win.innerWidth = 1280;
   DUI.setFontScale('md');
 

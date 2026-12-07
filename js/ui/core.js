@@ -80,10 +80,14 @@ window.GameUI = (() => {
     const isMobile = typeof window !== 'undefined' && window.innerWidth < 1024;
     const scaleMap = isMobile
       ? { md: '1.04', lg: '1.12', xl: '1.20' }
-      : { md: '1.0', lg: '1.12', xl: '1.24' };
+      : { md: '1.0', lg: '1.16', xl: '1.32' };
+    const scaleStr = scaleMap[s];
     document.documentElement.setAttribute('data-font', s);
-    if (document.documentElement.style && document.documentElement.style.setProperty) {
-      document.documentElement.style.setProperty('--ui-scale', scaleMap[s]);
+    if (document.documentElement.style) {
+      if (document.documentElement.style.setProperty) {
+        document.documentElement.style.setProperty('--ui-scale', scaleStr);
+      }
+      document.documentElement.style.fontSize = `${(13 * Number(scaleStr)).toFixed(2)}px`;
     }
     const label = ui.FONT_LABELS[s];
     const b1 = document.getElementById('font-scale-btn');
