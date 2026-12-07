@@ -40,7 +40,7 @@
               <div>
                 <strong style="color:${r.ascended ? 'var(--gold-bright)' : 'var(--violet-text)'};">#${i + 1} ${GameUtils.escapeHtml(r.name)}</strong>
                 <span class="tag ${r.ascended ? 'tag-gold' : ''}" style="margin-left:5px;">${r.realmText}</span>
-                <div style="font-size:11.5px; color:var(--text-secondary); margin-top:2px;">
+                <div style="font-size:0.8846rem; color:var(--text-secondary); margin-top:2px;">
                   ${r.rootName} · ${(() => { const hs = (r.sectName && r.sectName !== '散修') ? GameEngine.findSectByName(r.sectName) : null; return hs ? fn.renderSectLink(hs) : GameUtils.escapeHtml(r.sectName); })()} · 巅峰战力 ${GameUtils.formatNumber(r.maxPower)}
                 </div>
                 <div class="muted-note">天元 ${r.year} 年（寿 ${r.age} 岁） · ${GameUtils.escapeHtml(r.outcome)}</div>
@@ -80,7 +80,7 @@
           <div>
             <strong style="color:var(--gold-bright);">槽位 ${s.slot}</strong>
             ${s.info
-              ? `<div style="font-size:12.5px; margin-top:2px;"><b>${GameUtils.escapeHtml(s.info.name)}</b> · ${s.info.realmText} · ${s.info.regionName}（第${s.info.year}年）</div>
+              ? `<div style="font-size:0.9615rem; margin-top:2px;"><b>${GameUtils.escapeHtml(s.info.name)}</b> · ${s.info.realmText} · ${s.info.regionName}（第${s.info.year}年）</div>
                  <div class="muted-note">保存时间：${s.info.savedAt || '-'}</div>`
               : `<div class="muted-note" style="margin-top:2px;">空槽位</div>`}
           </div>
@@ -128,6 +128,7 @@
   }
 
   function openCreateCharModal(allowCancel = true) {
+    fn.forceCloseAllOpenModals();
     if (!allowCancel) UI.closeModal('gameover-modal', true);
     initDraftChar(ui.createMode === 'random', true);
     document.getElementById('create-close-btn').style.display = allowCancel ? 'block' : 'none';
@@ -200,7 +201,7 @@
       <div class="form-group">
         <label class="form-label">
           <span>道号 / 姓名</span>
-          <button class="btn btn-sm" style="padding:1px 7px; font-size:11px;" onclick="GameUI.rerollDraftName()">🎲 随机姓名</button>
+          <button class="btn btn-sm" style="padding:1px 7px; font-size:0.8462rem;" onclick="GameUI.rerollDraftName()">🎲 随机姓名</button>
         </label>
         <input class="input-field" type="text" maxlength="10" value="${GameUtils.escapeHtml(ui.draftChar.name)}" oninput="GameUI.updateDraft('name', this.value)" ${ui.createMode === 'random' ? 'readonly' : ''} />
       </div>
@@ -230,7 +231,7 @@
       <div class="form-group">
         <label class="form-label">
           <span>出生大洲（本世全随机生成）</span>
-          <button class="btn btn-sm" style="padding:1px 7px; font-size:11px;" onclick="GameUI.rerollDraftRegions()">重随四大洲</button>
+          <button class="btn btn-sm" style="padding:1px 7px; font-size:0.8462rem;" onclick="GameUI.rerollDraftRegions()">重随四大洲</button>
         </label>
         <select class="select-field" onchange="GameUI.updateDraft('startRegionId', this.value)">
           ${ui.draftRegions.map(r => `<option value="${r.id}" ${ui.draftChar.startRegionId === r.id ? 'selected' : ''}>${r.name} — ${r.subtitle}</option>`).join('')}
@@ -522,9 +523,9 @@
           ${insight >= 60 ? '<span class="tag tag-jade">身经百战(感悟≥60，破境+10%)</span>' : ''}
           ${p.lowStoneSlowdown ? '<span class="tag tag-danger">灵石耗尽，灵气难续（修炼停滞）</span>' : ''}
           <span class="tag ${curPojingCount > 0 ? 'tag-gold' : ''}">${GameConfig.PILLS[curPojingKey].name}：${curPojingCount} 枚</span>
-          ${(p.pills && p.pills.wenmai > 0) ? `<span class="tag tag-jade">温脉丹：${p.pills.wenmai} 枚${(p.daoInjury || 0) > 0 && p.realmIndex <= 3 ? ` <button class="btn btn-sm" style="padding:0 5px; margin-left:3px; font-size:10px;" onclick="GameUI.onUseWenmaiPill()">服用</button>` : ''}</span>` : ''}
+          ${(p.pills && p.pills.wenmai > 0) ? `<span class="tag tag-jade">温脉丹：${p.pills.wenmai} 枚${(p.daoInjury || 0) > 0 && p.realmIndex <= 3 ? ` <button class="btn btn-sm" style="padding:0 5px; margin-left:3px; font-size:0.7692rem;" onclick="GameUI.onUseWenmaiPill()">服用</button>` : ''}</span>` : ''}
           ${(p.pills && p.pills.xisui > 0) ? `<span class="tag tag-jade">洗髓灵液/补天丹：${p.pills.xisui} 份</span>` : ''}
-          ${p.caveRental ? `<span class="tag tag-jade">洞府：${p.caveRental.name} (×${p.caveRental.mult} · ${p.caveRental.yearlyCost}/年) <button class="btn btn-sm" style="padding:0 5px; margin-left:3px; font-size:10px;" onclick="GameUI.onCancelCaveRental()">退租</button></span>` : ''}
+          ${p.caveRental ? `<span class="tag tag-jade">洞府：${p.caveRental.name} (×${p.caveRental.mult} · ${p.caveRental.yearlyCost}/年) <button class="btn btn-sm" style="padding:0 5px; margin-left:3px; font-size:0.7692rem;" onclick="GameUI.onCancelCaveRental()">退租</button></span>` : ''}
           ${rivalNpc ? `<span class="tag tag-danger">命定宿敌：${fn.renderNpcInlineLink(rivalNpc)}</span>` : ''}
           ${p.relations.masterId ? `<span class="tag ${masterActive ? 'tag-jade' : ''}">师尊：${fn.renderEntityIdLink(p.relations.masterId)} (${masterActive ? '+12%修速' : '青出于蓝'})</span>` : ''}
           ${aliveSpouses.length > 0 ? `<span class="tag tag-gold">道侣 (${aliveSpouses.length}/${maxSpouses})：${aliveSpouses.map(x => fn.renderNpcInlineLink(x)).join('、')} (+${spouseBonusPct}%修速)</span>` : ''}
@@ -543,7 +544,7 @@
               const cNpc = GameEngine.getNpcById(cId);
               if (!cNpc) return '';
               const isPassiveMaster = p.relations.masterId === cId && cNpc.realmIndex >= p.realmIndex + 2;
-              return `<div class="equip-row"><span>${fn.renderNpcInlineLink(cNpc)}${fn.renderGenderBadge(cNpc)} (${GameUtils.formatRealm(cNpc.realmIndex, cNpc.subStage)})${isPassiveMaster ? ' [护道]' : ''}</span><button class="btn btn-sm" style="padding:1px 6px; font-size:10.5px;" onclick="GameUI.onToggleCompanion('${cId}', false)">请离</button></div>`;
+              return `<div class="equip-row"><span>${fn.renderNpcInlineLink(cNpc)}${fn.renderGenderBadge(cNpc)} (${GameUtils.formatRealm(cNpc.realmIndex, cNpc.subStage)})${isPassiveMaster ? ' [护道]' : ''}</span><button class="btn btn-sm" style="padding:1px 6px; font-size:0.8077rem;" onclick="GameUI.onToggleCompanion('${cId}', false)">请离</button></div>`;
             }).join('')}
           </div>
         ` : '<div class="muted-note" style="margin-bottom:8px;">当前暂无随行同道（好感≥70或道侣/师徒可邀同行）。</div>'}
@@ -580,7 +581,7 @@
           ${aliveSpouses.length === 0 ? '<div class="muted-note">尚无道侣在世。</div>' : aliveSpouses.map(sp => {
             const sameLocSp = GameEngine.isSameLocation(p, sp);
             const sTile = GameEngine.getTile(sp.regionId, sp.tileIndex);
-            return `<div class="equip-row"><span>${fn.renderNpcInlineLink(sp)}${fn.renderGenderBadge(sp)} (${GameUtils.formatRealm(sp.realmIndex, sp.subStage)})</span><span style="display:flex; gap:5px; align-items:center;">${fn.renderLocationLink(sp.regionId, sp.tileIndex, sTile ? sTile.name : '定位', sp.id)}${sameLocSp ? `<button class="btn btn-sm btn-jade" style="padding:1px 6px; font-size:10.5px;" onclick="GameUI.onDoubleCultivate(false, '${sp.id}')" ${!p.alive || p.lastDoubleCultYear === s.year ? 'disabled' : ''}>双修</button>` : ''}</span></div>`;
+            return `<div class="equip-row"><span>${fn.renderNpcInlineLink(sp)}${fn.renderGenderBadge(sp)} (${GameUtils.formatRealm(sp.realmIndex, sp.subStage)})</span><span style="display:flex; gap:5px; align-items:center;">${fn.renderLocationLink(sp.regionId, sp.tileIndex, sTile ? sTile.name : '定位', sp.id)}${sameLocSp ? `<button class="btn btn-sm btn-jade" style="padding:1px 6px; font-size:0.8077rem;" onclick="GameUI.onDoubleCultivate(false, '${sp.id}')" ${!p.alive || p.lastDoubleCultYear === s.year ? 'disabled' : ''}>双修</button>` : ''}</span></div>`;
           }).join('')}
         </div>
 
@@ -590,7 +591,7 @@
             ${(p.children || []).map(ch => `
               <div class="equip-row">
                 <span><a href="javascript:void(0)" class="entity-link npc-link" onclick="GameUI.openChildInfoModal('${ch.id}')" title="点击查看子嗣详情">${GameUtils.escapeHtml(ch.name)}</a>${fn.renderGenderBadge(ch)} (${ch.age}岁·${ch.spiritRoot.subtypeName})${ch.zhuazhouTag ? ` [${ch.zhuazhouTag}]` : ''}</span>
-                ${ch.age >= 1 && !ch.zhuazhouChosen ? `<button class="btn btn-sm btn-primary" style="padding:1px 6px; font-size:10.5px;" onclick="GameUI.openChildZhuazhouModal('${ch.id}')">抓周礼</button>` : ''}
+                ${ch.age >= 1 && !ch.zhuazhouChosen ? `<button class="btn btn-sm btn-primary" style="padding:1px 6px; font-size:0.8077rem;" onclick="GameUI.openChildZhuazhouModal('${ch.id}')">抓周礼</button>` : ''}
               </div>
             `).join('')}
             ${(p.childNpcIds || []).map(cid => {
@@ -604,7 +605,7 @@
 
         <div class="equip-box soft-box-jade">
           <div style="font-weight:600; color:var(--jade-text); margin-bottom:4px;">师徒传承（在世 ${aliveApps.length + (masterObj ? 1 : 0)} · 已逝 ${(archived.master ? 1 : 0) + archived.apprentices.length}）</div>
-          <div style="font-size:11.5px; line-height:1.55;">
+          <div style="font-size:0.8846rem; line-height:1.55;">
             <div>师尊：${masterObj ? `${fn.renderNpcInlineLink(masterObj)} (${GameUtils.formatRealm(masterObj.realmIndex, masterObj.subStage)})` : (archived.master ? `<a href="javascript:void(0)" class="entity-link npc-link" onclick="GameUI.openMemorialModal('${archived.master.id}')">${GameUtils.escapeHtml(archived.master.name)}（已故·碑志）</a>` : '暂无')}</div>
             <div>亲传 (${aliveApps.length}/3)：${aliveApps.length > 0 ? aliveApps.map(a => `${fn.renderNpcInlineLink(a)}(${GameUtils.formatRealm(a.realmIndex, a.subStage)})`).join('、') : '暂无'}</div>
             ${archived.apprentices.length > 0 ? `<div>已逝门徒：${archived.apprentices.map(a => `<a href="javascript:void(0)" class="entity-link npc-link" onclick="GameUI.openMemorialModal('${a.id}')">${GameUtils.escapeHtml(a.name)}</a>`).join('、')}</div>` : ''}
@@ -614,7 +615,7 @@
         ${archivedDeadCount > 0 ? `
           <div class="equip-box">
             <div style="font-weight:600; color:var(--text-secondary); margin-bottom:4px;">已逝故人录 (${archivedDeadCount})</div>
-            <div style="font-size:11.5px; line-height:1.6;">
+            <div style="font-size:0.8846rem; line-height:1.6;">
               ${[
                 ...(archived.master ? [{ label: '师尊', item: archived.master }] : []),
                 ...archived.spouses.map(x => ({ label: '道侣', item: x })),
@@ -723,7 +724,7 @@
       const expBadges = expsHere.slice(0, 2).map(e => {
         const es = GameEngine.getSect(e.sectId);
         const sn = es ? es.name.slice(0, 2) : '宗';
-        return `<span style="font-size:9.5px; padding:0 4px; border-radius:4px; background:${e.mission === 'defend' ? 'var(--jade-bg)' : 'var(--crimson-bg)'}; color:${e.mission === 'defend' ? 'var(--jade-text)' : 'var(--crimson-text)'};">${sn}${e.mission === 'defend' ? '援' : '征'}</span>`;
+        return `<span style="font-size:0.7308rem; padding:0 4px; border-radius:4px; background:${e.mission === 'defend' ? 'var(--jade-bg)' : 'var(--crimson-bg)'}; color:${e.mission === 'defend' ? 'var(--jade-text)' : 'var(--crimson-text)'};">${sn}${e.mission === 'defend' ? '援' : '征'}</span>`;
       }).join(' ');
 
       let cls = 'map-tile ', badge = '', subText = '';
@@ -811,7 +812,7 @@
 
     document.getElementById('rogue-view').innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; flex-shrink:0;">
-        <span style="font-size:12.5px; color:var(--text-secondary);">全四大洲无宗门散修名录（含被逼宫或覆灭流落的原宗门修士）</span>
+        <span style="font-size:0.9615rem; color:var(--text-secondary);">全四大洲无宗门散修名录（含被逼宫或覆灭流落的原宗门修士）</span>
         <span class="tag tag-gold">共 ${rogues.length} 人</span>
       </div>
       <div class="sub-scroll">
@@ -909,7 +910,7 @@
                   <div class="ranking-card-head">
                     <div class="ranking-title-row">
                       <span class="ranking-rank-badge">#${idx + 1}</span>
-                      <a href="javascript:void(0)" class="entity-link sect-link" style="color:${sColor}; font-size:13.5px; font-weight:700;" onclick="GameUI.openSectInspect('${it.sectId}')">${GameUtils.escapeHtml(it.name)}</a>
+                      <a href="javascript:void(0)" class="entity-link sect-link" style="color:${sColor}; font-size:1.0385rem; font-weight:700;" onclick="GameUI.openSectInspect('${it.sectId}')">${GameUtils.escapeHtml(it.name)}</a>
                       <span class="tag tag-gold">${GameUtils.escapeHtml(it.tierName)} · ${GameUtils.escapeHtml(it.styleLabel)}</span>
                       <span class="tag ${relCls}">${GameUtils.escapeHtml(it.relation)}</span>
                       ${it.isVassal ? `<span class="tag tag-warn">附庸(${GameUtils.escapeHtml(it.suzerainName)})</span>` : ''}
@@ -1011,7 +1012,7 @@
     const mpb = document.getElementById('mobile-player-bar');
     if (mpb) {
       const pendingBtnHtml = fn.hasPendingEvent()
-        ? `<button class="btn btn-sm btn-danger pending-event-badge" style="padding:1px 6px; font-size:10.5px; margin-left:6px;" onclick="GameUI.reopenPendingEvent()">⚠️待决事件</button>`
+        ? `<button class="btn btn-sm btn-danger pending-event-badge" style="padding:1px 6px; font-size:0.8077rem; margin-left:6px;" onclick="GameUI.reopenPendingEvent()">⚠️待决事件</button>`
         : '';
       mpb.innerHTML = `
         <div class="mpb-row">

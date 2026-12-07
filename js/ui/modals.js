@@ -217,7 +217,7 @@
       `${GameUtils.escapeHtml(p.name)} · 生平列传`,
       `<div class="soft-box soft-box-gold" style="margin-bottom:10px;">
          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
-           <strong style="font-family:var(--font-serif); font-size:15px;">${GameUtils.escapeHtml(p.name)}${fn.renderGenderBadge(p)}</strong>
+           <strong style="font-family:var(--font-serif); font-size:1.1538rem;">${GameUtils.escapeHtml(p.name)}${fn.renderGenderBadge(p)}</strong>
            <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
              <span class="tag tag-gold">${GameUtils.formatRealm(p.realmIndex, p.subStage)} · ${sect ? fn.renderSectLink(sect) : '散修'}</span>
              <button class="btn btn-sm btn-primary" onclick="GameUI.openBattleHistoryModal()">个人战绩 (${(s.recentBattleLogs || []).length})</button>
@@ -247,7 +247,7 @@
       const critMult = isAtk ? attr.atkCritMult : attr.defCritMult;
       const finalPow = isAtk ? attr.atkFinal : attr.defFinal;
       return `
-        <div class="soft-box" style="padding:7px 9px; font-size:11.5px; line-height:1.55;">
+        <div class="soft-box" style="padding:7px 9px; font-size:0.8846rem; line-height:1.55;">
           <div style="font-weight:700; color:var(--gold-bright); margin-bottom:2px;">${GameUtils.escapeHtml(bd.name || roleName)} · 终盘 ${fmt(finalPow)}</div>
           <div>基础体境×神通：<b>${fmt(bd.baseCombat)}</b>（根脉×${(bd.rootBonus || 1).toFixed(2)} · 功法×${(bd.gfMult || 1).toFixed(2)} · 法宝×${(bd.fbMult || 1).toFixed(2)}${bd.injured ? ' · <span style="color:var(--crimson-text)">重伤×0.5</span>' : ''}）</div>
           ${comps.length > 0 ? `<div>随行同道助阵：<b>+${comps.map(c => `${GameUtils.escapeHtml(c.name)}(${fmt(c.contrib)})`).join('、')}</b></div>` : ''}
@@ -262,7 +262,7 @@
     const preHtml = attr.preBattleEstimate ? `<div class="muted-note" style="margin-top:4px;">战前情报判定：<b>${GameUtils.escapeHtml(attr.preBattleEstimate.verdictText || '')}</b>（敌真实战力 ${fmt(attr.preBattleEstimate.realPower)}）</div>` : '';
     return `
       <div style="margin-top:8px;">
-        <div style="font-size:12px; font-weight:700; color:var(--text-secondary);">斗法战力归因明细</div>
+        <div style="font-size:0.9231rem; font-weight:700; color:var(--text-secondary);">斗法战力归因明细</div>
         <div class="attribution-grid">
           ${renderSideBox(attr.atkBD, true)}
           ${renderSideBox(attr.defBD, false)}
@@ -284,7 +284,7 @@
     document.getElementById('gameover-modal-title').textContent = p.ascended ? '大道功成 · 飞升成仙' : '仙途终结（Game Over）';
     document.getElementById('gameover-modal-body').innerHTML = `
       <div style="text-align:center; padding:6px 0 10px;">
-        <div style="font-size:15.5px; color:${p.ascended ? 'var(--gold-bright)' : 'var(--crimson-text)'}; font-weight:700; margin-bottom:10px;">
+        <div style="font-size:1.1923rem; color:${p.ascended ? 'var(--gold-bright)' : 'var(--crimson-text)'}; font-weight:700; margin-bottom:10px;">
           ${p.deathReason}
         </div>
         <div class="stat-grid" style="text-align:left;">
@@ -295,7 +295,7 @@
         </div>
         ${dr && !p.ascended ? `
           <div class="soft-box soft-box-danger" style="margin-top:10px; text-align:left;">
-            <div style="font-weight:700; color:var(--crimson-text); font-size:12.5px; margin-bottom:4px;">陨落复盘记录</div>
+            <div style="font-weight:700; color:var(--crimson-text); font-size:0.9615rem; margin-bottom:4px;">陨落复盘记录</div>
             <div class="muted-note" style="line-height:1.55;">
               <div>• <b>因果祸首：</b>${fn.linkifyNarrativeText(GameUtils.escapeHtml(dr.killerName))}（${GameUtils.escapeHtml(dr.killerRealmText)} · ${fn.linkifyNarrativeText(GameUtils.escapeHtml(dr.killerSectName))}）</div>
               <div>• <b>身陨之地：</b>${GameUtils.escapeHtml(dr.locationName || '九州未知之地')}（天元 ${dr.year || s.year} 年 · 当时境界 ${GameUtils.escapeHtml(dr.deadRealm || GameUtils.formatRealm(p.realmIndex, p.subStage))}）</div>
@@ -324,7 +324,13 @@
   }
 
   function openHeirSelectionModal() {
+    fn.forceCloseAllOpenModals();
     UI.closeModal('gameover-modal', true);
+    const s = GameEngine.getState();
+    if (s && s.player && !s.player.alive && GameEngine.getPendingEvent && GameEngine.getPendingEvent()) {
+      GameEngine.clearPendingEvent(true);
+    }
+    ui.eventModalShowingPending = false;
     const heirs = GameEngine.getEligibleHeirs();
     document.getElementById('event-modal-title').textContent = '兵解传功 · 择定衣钵传人';
     document.getElementById('event-modal-body').innerHTML = `
@@ -486,14 +492,19 @@
         </div>
         <button class="btn btn-sm btn-jade" onclick="GameUI.toggleTheme(); GameUI.openSettingsModal();">${isDay ? '切换玄夜墨韵' : '切换素白宣纸'}</button>
       </div>
-      <div class="soft-box soft-box-gold">
+      <div class="soft-box soft-box-gold" style="margin-bottom:10px;">
         <div style="font-weight:700; color:var(--gold-bright); margin-bottom:6px;">存档管理与系统</div>
         <div style="display:flex; gap:7px; flex-wrap:wrap;">
           <button class="btn btn-sm btn-primary" onclick="GameUI.closeModal('settings-modal'); GameUI.openSaveSlotsModal(true);">存档槽位管理</button>
           <button class="btn btn-sm" onclick="GameUI.onExportSave()">导出存档 (.json)</button>
           <button class="btn btn-sm" onclick="GameUI.onTriggerImport()">导入存档 (.json)</button>
-          <button class="btn btn-sm btn-danger" onclick="GameUI.closeModal('settings-modal'); GameUI.showTitleScreen();">返回标题画面</button>
+          ${ui.inGame ? '<button class="btn btn-sm btn-danger" onclick="GameUI.closeModal(\'settings-modal\'); GameUI.showTitleScreen();">返回标题画面</button>' : ''}
         </div>
+      </div>
+      <div class="soft-box soft-box-amber">
+        <div style="font-weight:700; color:var(--amber-text); margin-bottom:4px;">异常处理与恢复</div>
+        <div class="muted-note" style="margin-bottom:6px;">若旧档待决事件异常卡死或界面处于只读锁定无法推进，可点击下方按钮强制清理恢复。</div>
+        <button class="btn btn-sm btn-warn" onclick="GameUI.forceClearPendingEvent()">强制清理异常卡死事件</button>
       </div>
     `;
     document.getElementById('settings-modal-footer').innerHTML = `<button class="btn btn-primary" onclick="GameUI.closeModal('settings-modal')">完成</button>`;
@@ -583,16 +594,16 @@
     const guardianHtml = battleRes.guardianIntercept
       ? `<div class="tag tag-danger" style="margin-bottom:8px; display:block;">叩山门护短！你欲击杀 ${UI.renderNpcInspectLink(battleRes.guardianIntercept.originalTarget)}，却惊动${UI.renderNpcInspectLink(battleRes.guardianIntercept.guardian)}拦截！</div>` : '';
     const callHelpHtml = (battleRes.callHelpList && battleRes.callHelpList.length > 0)
-      ? `<div class="soft-box soft-box-cyan" style="margin-top:8px; font-size:12px;">
+      ? `<div class="soft-box soft-box-cyan" style="margin-top:8px; font-size:0.9231rem;">
            <strong style="color:var(--cyan-text);">传音玉简 · 一呼百应</strong>
            <div style="margin-top:3px;">火速驰援：${battleRes.callHelpList.map(h => `${UI.renderNpcInspectLink(h.npc)} <span style="color:var(--jade-text);">(+${GameUtils.formatNumber(h.contrib)})</span>`).join('、')}</div>
          </div>` : '';
     const lootHtml = battleRes.lootInfo
       ? `<div class="soft-box soft-box-jade" style="margin-top:8px;">
            <strong style="color:var(--jade-text);">战利品（摸尸结算）</strong>
-           <div style="font-size:12px; margin-top:3px;">灵石：<b>+${battleRes.lootInfo.lootStones}</b>${battleRes.lootInfo.lootedItems.length > 0 ? `<br>夺得装备：${battleRes.lootInfo.lootedItems.map(i => `<span class="grade-${i.tier}">[${i.gradeName}${i.kind === 'gongfa' ? '功法' : '法宝'}] ${i.name}</span>`).join('、')}` : ''}${battleRes.lootInfo.shatteredItems && battleRes.lootInfo.shatteredItems.length > 0 ? `<br><span class="muted-note">损毁残片折现（+${battleRes.lootInfo.salvagedStones || 0} 灵石）：${battleRes.lootInfo.shatteredItems.map(si => `[${si.gradeName}] ${si.name}(+${si.stones})`).join('、')}</span>` : ''}</div>
+           <div style="font-size:0.9231rem; margin-top:3px;">灵石：<b>+${battleRes.lootInfo.lootStones}</b>${battleRes.lootInfo.lootedItems.length > 0 ? `<br>夺得装备：${battleRes.lootInfo.lootedItems.map(i => `<span class="grade-${i.tier}">[${i.gradeName}${i.kind === 'gongfa' ? '功法' : '法宝'}] ${i.name}</span>`).join('、')}` : ''}${battleRes.lootInfo.shatteredItems && battleRes.lootInfo.shatteredItems.length > 0 ? `<br><span class="muted-note">损毁残片折现（+${battleRes.lootInfo.salvagedStones || 0} 灵石）：${battleRes.lootInfo.shatteredItems.map(si => `[${si.gradeName}] ${si.name}(+${si.stones})`).join('、')}</span>` : ''}</div>
          </div>` : '';
-    const affixHtml = battleRes.affixNotes && battleRes.affixNotes.length > 0 ? `<div style="margin-top:6px; font-size:12px; color:var(--violet-text);">${battleRes.affixNotes.join('<br>')}</div>` : '';
+    const affixHtml = battleRes.affixNotes && battleRes.affixNotes.length > 0 ? `<div style="margin-top:6px; font-size:0.9231rem; color:var(--violet-text);">${battleRes.affixNotes.join('<br>')}</div>` : '';
     const attrHtml = battleRes.attribution ? renderBattleAttributionHtml(battleRes.attribution) : '';
 
     fn.showEventModal(isDead ? `${title}（道消身陨）` : title, `
@@ -604,7 +615,7 @@
       <p style="margin-top:8px; font-weight:600;">${battleRes.summary}</p>
       ${attrHtml}
       ${callHelpHtml} ${affixHtml} ${lootHtml}
-      ${battleRes.aftermath ? `<p style="margin-top:6px; color:var(--amber-text); font-size:12px;">${battleRes.aftermath}</p>` : ''}
+      ${battleRes.aftermath ? `<p style="margin-top:6px; color:var(--amber-text); font-size:0.9231rem;">${battleRes.aftermath}</p>` : ''}
     `, isDead ? '进入身陨结算（时光倒流 / 兵解传功）' : '知晓', 'combat', Boolean(fromArchive));
   }
 
@@ -978,7 +989,7 @@
       ].join('');
 
     const lineageHtml = `
-      <div style="font-size:12px; color:var(--text-secondary); margin-top:4px;">
+      <div style="font-size:0.9231rem; color:var(--text-secondary); margin-top:4px;">
         <div>• <b>在世师尊：</b>${master ? `${UI.renderNpcInspectLink(master)}（${GameUtils.formatRealm(master.realmIndex, master.subStage)}）` : '无'}</div>
         <div>• <b>门下亲传 (${apprentices.length}/3)：</b>${apprentices.length > 0 ? apprentices.map(a => `${UI.renderNpcInspectLink(a)}(${GameUtils.formatRealm(a.realmIndex, a.subStage)})`).join('、') : '无'}</div>
       </div>
@@ -1061,10 +1072,10 @@
           <div><b>【${GameUtils.escapeHtml(h.atkName)}】</b> 🆚 <b>【${GameUtils.escapeHtml(h.defName)}】</b></div>
           <span class="tag ${h.atkWins ? 'tag-gold' : 'tag-jade'}">${GameUtils.escapeHtml(h.reportTypeLabel || '攻城破阵战')}</span>
         </div>
-        <div style="margin-top:5px; font-size:13px; font-weight:700; color:${playerSideWon ? 'var(--jade-text)' : 'var(--crimson-text)'};">
+        <div style="margin-top:5px; font-size:1rem; font-weight:700; color:${playerSideWon ? 'var(--jade-text)' : 'var(--crimson-text)'};">
           战局定论：${GameUtils.escapeHtml(h.outcomeLabel)}
         </div>
-        <div class="muted-note" style="margin-top:3px; font-size:11.5px;">${GameUtils.escapeHtml(rep.reasonSummary || p1.note || '')}</div>
+        <div class="muted-note" style="margin-top:3px; font-size:0.8846rem;">${GameUtils.escapeHtml(rep.reasonSummary || p1.note || '')}</div>
       </div>
 
       <div class="soft-box" style="margin-bottom:10px;">
@@ -1072,20 +1083,20 @@
           <div class="war-power-side">
             <div class="muted-note">攻方 · ${GameUtils.escapeHtml(h.atkName)}</div>
             <div class="war-power-num" style="color:var(--crimson-text);">${GameUtils.formatNumber(atkFinal)}</div>
-            <div class="muted-note" style="font-size:11px;">${atkFormula}</div>
+            <div class="muted-note" style="font-size:0.8462rem;">${atkFormula}</div>
           </div>
           <div class="war-power-vs">VS</div>
           <div class="war-power-side" style="text-align:right;">
             <div class="muted-note">守方 · ${GameUtils.escapeHtml(h.defName)}</div>
             <div class="war-power-num" style="color:var(--jade-text);">${GameUtils.formatNumber(defFinal)}</div>
-            <div class="muted-note" style="font-size:11px;">${defFormula}</div>
+            <div class="muted-note" style="font-size:0.8462rem;">${defFormula}</div>
           </div>
         </div>
         <div class="war-power-bar" title="攻防终盘战力对比">
           <div class="war-power-fill-atk" style="width:${atkPct}%;"></div>
           <div class="war-power-fill-def" style="width:${100 - atkPct}%;"></div>
         </div>
-        <div style="display:flex; justify-content:space-between; gap:8px; margin-top:6px; font-size:11.5px;" class="muted-note">
+        <div style="display:flex; justify-content:space-between; gap:8px; margin-top:6px; font-size:0.8846rem;" class="muted-note">
           <span>阵亡：攻 ${atkDeadList.length} / 守 ${defDeadList.length} · 重伤 ${injuredList.length}</span>
           <span>${p3.plunder > 0 ? `缴获底蕴 +${GameUtils.formatNumber(p3.plunder)}` : '未夺底蕴'}${p3.playerContrib > 0 ? ` · 战功 +${p3.playerContrib}` : ''}</span>
         </div>
@@ -1139,8 +1150,8 @@
               return `
                 <div class="intel-row" style="gap:8px; padding:7px 9px;">
                   <div style="flex:1; min-width:0;">
-                    <div><span class="log-year">[第${rep.year}年]</span> <span class="tag tag-gold" style="font-size:10px;">${GameUtils.escapeHtml(h.reportTypeLabel || '宗门战')}</span> <b>${GameUtils.escapeHtml(h.atkName || '')}</b> 🆚 <b>${GameUtils.escapeHtml(h.defName || '')}</b></div>
-                    <div class="muted-note" style="font-size:11.5px; margin-top:2px;">${GameUtils.escapeHtml(h.regionName || '')}·${GameUtils.escapeHtml(h.tileName || '')} ｜ <span style="color:${h.atkWins ? 'var(--jade-text)' : 'var(--amber-text)'};">${GameUtils.escapeHtml(h.outcomeLabel || '')}</span></div>
+                    <div><span class="log-year">[第${rep.year}年]</span> <span class="tag tag-gold" style="font-size:0.7692rem;">${GameUtils.escapeHtml(h.reportTypeLabel || '宗门战')}</span> <b>${GameUtils.escapeHtml(h.atkName || '')}</b> 🆚 <b>${GameUtils.escapeHtml(h.defName || '')}</b></div>
+                    <div class="muted-note" style="font-size:0.8846rem; margin-top:2px;">${GameUtils.escapeHtml(h.regionName || '')}·${GameUtils.escapeHtml(h.tileName || '')} ｜ <span style="color:${h.atkWins ? 'var(--jade-text)' : 'var(--amber-text)'};">${GameUtils.escapeHtml(h.outcomeLabel || '')}</span></div>
                   </div>
                   <button class="btn btn-sm btn-primary" onclick="GameUI.onShowWarReportByIdx(${idx})">重温军报</button>
                 </div>
@@ -1155,8 +1166,8 @@
               return `
                 <div class="intel-row" style="gap:8px; padding:7px 9px;">
                   <div style="flex:1; min-width:0;">
-                    <div><span class="log-year">[第${b.year}年]</span> <span class="tag ${b.playerWon ? 'tag-jade' : 'tag-danger'}" style="font-size:10px;">${b.playerWon ? '胜' : '负'}</span> <b>${GameUtils.escapeHtml(b.title || '斗法战报')}</b></div>
-                    <div class="muted-note" style="font-size:11.5px; margin-top:2px;">对手：${GameUtils.escapeHtml(b.enemyName || '')}（${GameUtils.escapeHtml(b.enemyRealmText || '')} · ${GameUtils.escapeHtml(b.enemySectName || '散修')}）｜ ${GameUtils.escapeHtml(leftName)} ${GameUtils.formatNumber(b.atkFinal || 0)} vs ${GameUtils.escapeHtml(rightName)} ${GameUtils.formatNumber(b.defFinal || 0)}</div>
+                    <div><span class="log-year">[第${b.year}年]</span> <span class="tag ${b.playerWon ? 'tag-jade' : 'tag-danger'}" style="font-size:0.7692rem;">${b.playerWon ? '胜' : '负'}</span> <b>${GameUtils.escapeHtml(b.title || '斗法战报')}</b></div>
+                    <div class="muted-note" style="font-size:0.8846rem; margin-top:2px;">对手：${GameUtils.escapeHtml(b.enemyName || '')}（${GameUtils.escapeHtml(b.enemyRealmText || '')} · ${GameUtils.escapeHtml(b.enemySectName || '散修')}）｜ ${GameUtils.escapeHtml(leftName)} ${GameUtils.formatNumber(b.atkFinal || 0)} vs ${GameUtils.escapeHtml(rightName)} ${GameUtils.formatNumber(b.defFinal || 0)}</div>
                   </div>
                   <button class="btn btn-sm btn-primary" onclick="GameUI.onReplayBattleLog(${idx})">复盘战报</button>
                 </div>
@@ -1304,11 +1315,11 @@
       const disabled = isRemote && !it.canCross;
       const checked = !disabled && defaultSet.has(it.id);
       const badge = isRemote
-        ? (disabled ? `<span class="tag tag-danger" style="font-size:10px;">${it.blockReason}</span>` : (it.willInjureOnCross ? '<span class="tag tag-warn" style="font-size:10px;">结丹跨洲重伤2年</span>' : '<span class="tag tag-jade" style="font-size:10px;">安全跨洲</span>'))
-        : '<span class="tag tag-jade" style="font-size:10px;">本地0票价</span>';
+        ? (disabled ? `<span class="tag tag-danger" style="font-size:0.7692rem;">${it.blockReason}</span>` : (it.willInjureOnCross ? '<span class="tag tag-warn" style="font-size:0.7692rem;">结丹跨洲重伤2年</span>' : '<span class="tag tag-jade" style="font-size:0.7692rem;">安全跨洲</span>'))
+        : '<span class="tag tag-jade" style="font-size:0.7692rem;">本地0票价</span>';
       return `
         <label class="intel-row" style="padding:5px 8px; cursor:${disabled ? 'not-allowed' : 'pointer'}; opacity:${disabled ? '0.6' : '1'};">
-          <span style="display:flex; align-items:center; gap:6px; font-size:12px;">
+          <span style="display:flex; align-items:center; gap:6px; font-size:0.9231rem;">
             <input type="checkbox" class="dispatch-npc-chk" value="${it.id}" data-power="${it.power}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} onchange="GameUI.onUpdateDispatchSelection('${p.sectId}', '${regionId}', '${mission}')">
             <b>${GameUtils.escapeHtml(it.name)}</b>（${it.role} · ${it.realmText} · 战力 ${GameUtils.formatNumber(it.power)}）
           </span>
@@ -1322,7 +1333,7 @@
       ${plan ? `
         <div class="soft-box ${plan.blocked ? 'soft-box-danger' : 'soft-box-cyan'} dispatch-summary-bar">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
-            <span style="font-size:12px;"><b style="color:${plan.blocked ? 'var(--crimson-text)' : 'var(--cyan-text)'};">${GameUtils.escapeHtml(plan.advisorName)}（${plan.advisorRole}）</b> · ${plan.blocked ? '<span style="color:var(--crimson-text);">路线受阻/门槛未足</span>' : `${GameUtils.escapeHtml(plan.startTileName || '')} → ${GameUtils.escapeHtml(plan.targetTileName || '')}（约<b>${plan.etaYears || 1}年</b>）`}</span>
+            <span style="font-size:0.9231rem;"><b style="color:${plan.blocked ? 'var(--crimson-text)' : 'var(--cyan-text)'};">${GameUtils.escapeHtml(plan.advisorName)}（${plan.advisorRole}）</b> · ${plan.blocked ? '<span style="color:var(--crimson-text);">路线受阻/门槛未足</span>' : `${GameUtils.escapeHtml(plan.startTileName || '')} → ${GameUtils.escapeHtml(plan.targetTileName || '')}（约<b>${plan.etaYears || 1}年</b>）`}</span>
             <span class="tag ${plan.blocked ? 'tag-danger' : 'tag-gold'}">${plan.rating}</span>
           </div>
           <div class="muted-note dispatch-summary-line2">
@@ -1335,13 +1346,13 @@
       <div class="dispatch-scroll-area">
         <div class="dispatch-pool-grid">
           <div class="soft-box">
-            <div style="font-weight:700; color:var(--jade-text); font-size:12px; margin-bottom:4px;">目标洲本地驻军 (${pool.localPool.length} · 0 票价)</div>
+            <div style="font-weight:700; color:var(--jade-text); font-size:0.9231rem; margin-bottom:4px;">目标洲本地驻军 (${pool.localPool.length} · 0 票价)</div>
             <div style="display:flex; flex-direction:column; gap:4px;">
               ${pool.localPool.length === 0 ? '<div class="muted-note">目标洲暂无空闲驻军</div>' : pool.localPool.map(it => renderPoolRow(it, false)).join('')}
             </div>
           </div>
           <div class="soft-box">
-            <div style="font-weight:700; color:var(--amber-text); font-size:12px; margin-bottom:4px;">老家 / 他洲增援 (${remoteAllowed.length} · ${GameUtils.formatNumber(pool.unitTpCost)}/人起)</div>
+            <div style="font-weight:700; color:var(--amber-text); font-size:0.9231rem; margin-bottom:4px;">老家 / 他洲增援 (${remoteAllowed.length} · ${GameUtils.formatNumber(pool.unitTpCost)}/人起)</div>
             <div style="display:flex; flex-direction:column; gap:4px;">
               ${remoteAllowed.length === 0 ? '<div class="muted-note">他洲暂无可跨洲战力</div>' : remoteAllowed.map(it => renderPoolRow(it, true)).join('')}
             </div>
@@ -1358,11 +1369,11 @@
       </div>
 
       <div class="dispatch-sticky-bar">
-        <label style="display:flex; align-items:center; gap:6px; font-size:12px; margin-bottom:5px; cursor:${playerCrossBlocked ? 'not-allowed' : 'pointer'}; opacity:${playerCrossBlocked ? '0.6' : '1'};">
+        <label style="display:flex; align-items:center; gap:6px; font-size:0.9231rem; margin-bottom:5px; cursor:${playerCrossBlocked ? 'not-allowed' : 'pointer'}; opacity:${playerCrossBlocked ? '0.6' : '1'};">
           <input type="checkbox" id="dispatch-with-player" ${initWithPlayer ? 'checked' : ''} ${playerCrossBlocked ? 'disabled' : ''} onchange="GameUI.onUpdateDispatchSelection('${p.sectId}', '${regionId}', '${mission}')" />
           <span>主角亲自随军押阵（${p.regionId !== regionId ? (playerCrossBlocked ? '<span style="color:var(--crimson-text);">炼气/筑基禁跨洲</span>' : '跨洲按人头计传送费') : '同洲随军'}）</span>
         </label>
-        <div id="dispatch-live-breakdown" class="soft-box soft-box-gold" style="font-size:11.5px; padding:7px 10px;">
+        <div id="dispatch-live-breakdown" class="soft-box soft-box-gold" style="font-size:0.8846rem; padding:7px 10px;">
           已选 <b>${initTotalHead}</b> 人（总战力 <b>${GameUtils.formatNumber(initSelectedPow)}</b>）｜ 开拔 <b>${GameUtils.formatNumber(initCost.baseWarCost)}</b> + 机票 <b>${GameUtils.formatNumber(initCost.crossTpCost)}</b>（跨洲${initCost.crossCount}/本地${initCost.localCount}）＝ <b style="color:var(--gold-bright);">${GameUtils.formatNumber(initCost.warCost)}</b> 灵石
         </div>
       </div>
@@ -1396,11 +1407,11 @@
           const alreadyHere = m.regionId === regionId && m.tileIndex === tileIndex;
           return `
             <label class="intel-row" style="padding:5px 8px; opacity:${disabled || alreadyHere ? '0.55' : '1'};">
-              <span style="display:flex; align-items:center; gap:6px; font-size:12px;">
+              <span style="display:flex; align-items:center; gap:6px; font-size:0.9231rem;">
                 <input type="checkbox" class="transfer-npc-chk" value="${m.id}" ${disabled || alreadyHere ? 'disabled' : ''}>
                 <b>${GameUtils.escapeHtml(m.name)}</b>（${m.role} · ${GameUtils.formatRealm(m.realmIndex, m.subStage)}）<span class="muted-note">现驻 ${curT ? curT.name : ''}</span>
               </span>
-              <span class="tag ${alreadyHere ? '' : (isCross ? 'tag-warn' : 'tag-jade')}" style="font-size:10px;">${alreadyHere ? '已驻此地' : (disabled ? '低阶禁跨洲' : (isCross ? '跨洲锁2~3年' : '同洲行军0费'))}</span>
+              <span class="tag ${alreadyHere ? '' : (isCross ? 'tag-warn' : 'tag-jade')}" style="font-size:0.7692rem;">${alreadyHere ? '已驻此地' : (disabled ? '低阶禁跨洲' : (isCross ? '跨洲锁2~3年' : '同洲行军0费'))}</span>
             </label>
           `;
         }).join('')}
@@ -1562,9 +1573,9 @@
   }
 
   function showNpcVisitModal(ev) {
-    const n = ev.npc || (ev.npcId ? GameEngine.getNpcById(ev.npcId) : null);
-    const foe = ev.foe || (ev.foeId ? GameEngine.getNpcById(ev.foeId) : null);
-    if (!n) return;
+    const n = ev && (ev.npc || (ev.npcId ? GameEngine.getNpcById(ev.npcId) : null));
+    const foe = ev && (ev.foe || (ev.foeId ? GameEngine.getNpcById(ev.foeId) : null));
+    if (!n || n.alive === false || n.isDead) return;
     GameEngine.setPendingEvent('npc_visit', {
       npcId: n.id,
       visitType: ev.visitType,
@@ -1579,9 +1590,9 @@
       ? `${UI.renderNpcInspectLink(foe)}（${GameUtils.formatRealm(foe.realmIndex, foe.subStage)}）`
       : '不明高危恶修';
     const descMap = {
-      gift_talk: `故人${renderNpcInspectLink(n)}远道携礼登门拜访，邀你把茶论道半日。`,
-      rescue: `故人${renderNpcInspectLink(n)}身负创伤狼狈奔来求援：故人遭高危恶修「${foeText}」追杀，恳请你出手迎战击退强敌！`,
-      outing: `故人${renderNpcInspectLink(n)}兴致勃勃登门邀约，欲与你结伴巡游黑市珍宝奇地！`
+      gift_talk: `故人${UI.renderNpcInspectLink(n)}远道携礼登门拜访，邀你把茶论道半日。`,
+      rescue: `故人${UI.renderNpcInspectLink(n)}身负创伤狼狈奔来求援：故人遭高危恶修「${foeText}」追杀，恳请你出手迎战击退强敌！`,
+      outing: `故人${UI.renderNpcInspectLink(n)}兴致勃勃登门邀约，欲与你结伴巡游黑市珍宝奇地！`
     };
     let choicesHtml = '';
     if (ev.visitType === 'rescue') {

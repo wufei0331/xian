@@ -69,7 +69,12 @@ function createMockBrowserEnv(options = {}) {
   const store = Object.create(null);
   const makeEl = (tag = 'div', id = '') => {
     const attrs = Object.create(null);
-    const style = {};
+    const cssProps = Object.create(null);
+    const style = {
+      setProperty: (k, v) => { cssProps[k] = String(v); },
+      getPropertyValue: (k) => (Object.prototype.hasOwnProperty.call(cssProps, k) ? cssProps[k] : ''),
+      removeProperty: (k) => { delete cssProps[k]; }
+    };
     const classSet = new Set();
     const el = {
       tagName: String(tag).toUpperCase(),
@@ -207,7 +212,7 @@ const JS_KEYWORDS = new Set([
 ]);
 
 const REGEX_PRECEDERS = new Set([
-  '(', '[', '{', ',', ';', ':', '=', '+=', '-=', '*=', '/=', '%=', '&&', '||', '??',
+  '(', '[', '{', '${', ',', ';', ':', '=', '+=', '-=', '*=', '/=', '%=', '&&', '||', '??',
   '!', '~', '?', '+', '-', '*', '/', '%', '<', '>', '<=', '>=', '==', '!=', '===', '!==',
   '=>', 'return', 'throw', 'case', 'typeof', 'void', 'delete', 'in', 'instanceof', 'await', 'yield'
 ]);
@@ -443,7 +448,7 @@ function scanBareReferences(code, fileLabel, forbiddenBareSet, forbiddenRedeclar
           pDepth--;
         } else if (tk.value === '[') bDepth++;
         else if (tk.value === ']') bDepth--;
-        else if (tk.value === '{') cDepth++;
+        else if (tk.value === '{' || tk.value === '${') cDepth++;
         else if (tk.value === '}') cDepth--;
         else if (tk.value === '=' && pDepth === 0) expectingDefault = true;
         else if (tk.value === ',' && pDepth === 0 && bDepth === 0 && cDepth === 0) expectingDefault = false;
@@ -505,8 +510,8 @@ function scanBareReferences(code, fileLabel, forbiddenBareSet, forbiddenRedeclar
       const closeIdx = collectPatternBindings(i + 2, tokens.length, pSet);
       if (tokens[closeIdx + 1] && tokens[closeIdx + 1].type === 'punct' && tokens[closeIdx + 1].value === '{') {
         pendingFuncParams = pSet;
+        continue;
       }
-      continue;
     }
 
     // Arrow function: ident => or (...) =>
@@ -563,7 +568,7 @@ function scanBareReferences(code, fileLabel, forbiddenBareSet, forbiddenRedeclar
             if (mt.type === 'punct') {
               if (mt.value === '(') pd++;
               else if (mt.value === ')') { if (pd === 0 && cd === 0 && bd === 0) break; pd--; }
-              else if (mt.value === '{') cd++;
+              else if (mt.value === '{' || mt.value === '${') cd++;
               else if (mt.value === '}') cd--;
               else if (mt.value === '[') bd++;
               else if (mt.value === ']') bd--;
@@ -601,7 +606,7 @@ function scanBareReferences(code, fileLabel, forbiddenBareSet, forbiddenRedeclar
         if (mt.type === 'punct') {
           if (mt.value === '(') pd++;
           else if (mt.value === ')') { if (pd === 0) break; pd--; }
-          else if (mt.value === '{') cd++;
+          else if (mt.value === '{' || mt.value === '${') cd++;
           else if (mt.value === '}') { if (cd === 0) break; cd--; if (!inInit && cd === 0) inPatDefault = false; }
           else if (mt.value === '[') bd++;
           else if (mt.value === ']') { bd--; if (!inInit && bd === 0) inPatDefault = false; }
@@ -656,7 +661,7 @@ function scanBareReferences(code, fileLabel, forbiddenBareSet, forbiddenRedeclar
       } else {
         // Distinguish block vs object literal
         const isObjLiteral = prev && prev.type === 'punct' &&
-          ['=', '(', '[', ',', ':', '?', 'return', '=>', '&&', '||', '??'].includes(prev.value);
+          ['=', '(', '[', ',', ':', '?', 'return', '=>', '&&', '||', '??', '${'].includes(prev.value);
         const isObjAfterKw = prev && prev.type === 'keyword' && ['return', 'throw', 'case'].includes(prev.value);
         braceKindStack.push((isObjLiteral || isObjAfterKw) ? 'obj' : 'block');
         pushScope(false, braceDepth);
@@ -788,6 +793,7 @@ function main() {
     'resolveGateDefenseChoice'
   ];
   const ALLOWED_EXTRA_UI_KEYS = [
+    'forceClearPendingEvent',
     'onChooseGateDefense',
     'onCloseWarReportModal',
     'onConfirmGarrisonTransfer',
@@ -873,11 +879,18 @@ function main() {
   assert(GE.getState().year === st50.year, 'loadFromStorage 后年份与存档前不一致');
   console.log(`   [PASS] 50 年推演完成（第 ${st50.year} 年，宗门 ${st50.sects.length}，修士 ${st50.npcs.length}），存取档/回溯/导入导出零报错`);
 
-  console.log('5) 跨文件裸引用静态扫描...');
+  console.log('5) 跨文件裸引用、前缀调用与业务 font-size: *px 静态门禁...');
   const syms = extractBaselineSymbols();
   const allIssues = [];
 
-  // 5a) 始终扫描 UI 对 GameArt 函数的裸引用（第一步已剥离 art.js）
+  const curEnginePublicKeys = Object.keys(curFull.win.GameEngine || {});
+  const curEngineFnKeys = Object.keys((curFull.win.GameEngine && curFull.win.GameEngine._fn) || {});
+  const curEngineCtxKeys = Object.keys((curFull.win.GameEngine && curFull.win.GameEngine._ctx) || {});
+  const curUiPublicKeys = Object.keys(curFull.win.GameUI || {});
+  const curUiFnKeys = Object.keys((curFull.win.GameUI && curFull.win.GameUI._fn) || {});
+  const curUiStateKeys = Object.keys((curFull.win.GameUI && curFull.win.GameUI._ui) || {});
+
+  // 5a) 始终扫描全部脚本对 GameArt 函数的裸引用
   for (const s of curParsed.scripts) {
     const code = s.type === 'external' ? fs.readFileSync(path.resolve(TARGET_DIR, s.src), 'utf8') : s.code;
     const label = s.type === 'external' ? s.src : 'index.html:inline';
@@ -886,42 +899,73 @@ function main() {
     }
   }
 
-  // 5b) 当存在 js/engine/*.js 时，扫描引擎子模块的裸引用 & 共享状态重声明
+  // 5b) 扫描 js/engine/*.js 的运行时全量裸引用 & 共享状态重声明 & 前缀调用存在性
   const engDir = path.join(TARGET_DIR, 'js', 'engine');
   if (fs.existsSync(engDir)) {
     const engFiles = fs.readdirSync(engDir).filter(f => f.endsWith('.js')).sort();
-    const engForbidden = new Set([...syms.engineFuncs, ...syms.engineSharedVars]);
-    const engRedeclare = new Set(['state', 'spatialIndex', 'lastStorageError', 'historySnapshots']);
+    const engForbidden = new Set([...syms.engineFuncs, ...syms.engineSharedVars, ...curEnginePublicKeys, ...curEngineFnKeys, ...curEngineCtxKeys]);
+    const engRedeclare = new Set(curEngineCtxKeys);
+    const geKeySet = new Set(curEnginePublicKeys);
+    const engFnKeySet = new Set(curEngineFnKeys);
     for (const f of engFiles) {
       const code = fs.readFileSync(path.join(engDir, f), 'utf8');
       allIssues.push(...scanBareReferences(code, `js/engine/${f}`, engForbidden, engRedeclare));
+      for (const m of code.matchAll(/\b(GE|fn)\.([A-Za-z_$][\w$]*)\s*\(/g)) {
+        const [, ns, key] = m;
+        const set = ns === 'GE' ? geKeySet : engFnKeySet;
+        if (!set.has(key)) {
+          allIssues.push({ kind: 'missing_member', line: 0, name: key, msg: `js/engine/${f} 调用了不存在的 ${ns}.${key}()` });
+        }
+      }
     }
-    console.log(`   已扫描引擎子模块 ${engFiles.length} 个`);
-  } else {
-    console.log('   （当前尚未拆分 js/engine/*.js，跳过引擎跨文件裸引用扫描）');
+    console.log(`   已扫描引擎子模块 ${engFiles.length} 个（动态目标符号 ${engForbidden.size} 个）`);
   }
 
-  // 5c) 当存在 js/ui/*.js 时，扫描 UI 子模块的裸引用 & 共享状态重声明
+  // 5c) 扫描 js/ui/*.js 的运行时全量裸引用 & 共享状态重声明 & 前缀调用存在性
   const uiDir = path.join(TARGET_DIR, 'js', 'ui');
   if (fs.existsSync(uiDir)) {
     const uiFiles = fs.readdirSync(uiDir).filter(f => f.endsWith('.js')).sort();
-    const uiForbidden = new Set([...syms.uiFuncs, ...syms.uiSharedVars]);
-    const uiRedeclare = new Set([...syms.uiSharedVars]);
+    const uiForbidden = new Set([...syms.uiFuncs, ...syms.uiSharedVars, ...curUiPublicKeys, ...curUiFnKeys, ...curUiStateKeys]);
+    const uiRedeclare = new Set(curUiStateKeys);
+    const uiKeySet = new Set(curUiPublicKeys);
+    const uiFnKeySet = new Set(curUiFnKeys);
     for (const f of uiFiles) {
       const code = fs.readFileSync(path.join(uiDir, f), 'utf8');
       allIssues.push(...scanBareReferences(code, `js/ui/${f}`, uiForbidden, uiRedeclare));
+      for (const m of code.matchAll(/\b(UI|fn)\.([A-Za-z_$][\w$]*)\s*\(/g)) {
+        const [, ns, key] = m;
+        const set = ns === 'UI' ? uiKeySet : uiFnKeySet;
+        if (!set.has(key)) {
+          allIssues.push({ kind: 'missing_member', line: 0, name: key, msg: `js/ui/${f} 调用了不存在的 ${ns}.${key}()` });
+        }
+      }
     }
-    console.log(`   已扫描 UI 子模块 ${uiFiles.length} 个`);
-  } else {
-    console.log('   （当前尚未拆分 js/ui/*.js，跳过 UI 跨文件裸引用扫描）');
+    console.log(`   已扫描 UI 子模块 ${uiFiles.length} 个（动态目标符号 ${uiForbidden.size} 个）`);
+  }
+
+  // 5d) 静态门禁：拦截 css/style.css、index.html 与 js/ui/*.js 中残留的业务 font-size: *px
+  const pxAuditTargets = [
+    'css/style.css',
+    'index.html',
+    ...fs.readdirSync(uiDir).filter(f => f.endsWith('.js')).sort().map(f => `js/ui/${f}`)
+  ];
+  for (const rel of pxAuditTargets) {
+    let txt = fs.readFileSync(path.join(TARGET_DIR, rel), 'utf8');
+    if (rel === 'css/style.css') {
+      txt = txt.replace(/\/\*[\s\S]*?\*\//g, '').replace('html { font-size: calc(13px * var(--ui-scale, 1)); }', '');
+    }
+    const pxHits = [...txt.matchAll(/font-size\s*:\s*[^;}"'`]*\b\d+(?:\.\d+)?px\b/gi)];
+    for (const hit of pxHits) {
+      allIssues.push({ kind: 'px_font_size', line: 0, name: hit[0], msg: `${rel} 残留业务固定像素字号: ${hit[0]}` });
+    }
   }
 
   if (allIssues.length > 0) {
-    console.error(`   [FAIL] 发现 ${allIssues.length} 处静态裸引用/重声明问题：`);
+    console.error(`   [FAIL] 发现 ${allIssues.length} 处静态门禁问题：`);
     for (const iss of allIssues.slice(0, 30)) console.error('    - ' + iss.msg);
     process.exit(1);
   }
-  console.log('   [PASS] 静态裸引用扫描 0 问题');
+  console.log('   [PASS] 静态裸引用、成员调用与 rem 字号门禁 0 问题');
 
   console.log('6) 各拆分模块核心/冷门分支冒烟调用校验...');
   const smokeVM = loadProjectIntoVM(TARGET_DIR, { skipUI: true, headlessEngineOnly: true });
@@ -1448,18 +1492,113 @@ function main() {
   assert(dp.sectId === null && dp.role === '散修', '弟子拒召应被逐出宗门沦为散修');
   assert(DGE.getPendingEvent() === null && !DUI._fn.hasPendingEvent(), '拒召被逐出后 pendingEvent 必须已彻底清理');
 
-  // 构造指向已脱离宗门的僵尸 draft 事件
-  DGE.setPendingEvent('draft', { sectId: dSect1.id, atkSectId: dSect1.id, defSectId: dSect2.id, enemySectId: dSect2.id, vanguardId: dVg ? dVg.id : null, tileIdx: 0, inSeclusion: false });
+  // 构造缺失 ev.sectId 的旧档征召事件且当前无宗门
+  DGE.setPendingEvent('draft', { atkSectId: dSect1.id, defSectId: dSect2.id, enemySectId: dSect2.id, vanguardId: dVg ? dVg.id : null, tileIdx: 0, inSeclusion: false });
   DUI.reopenPendingEvent();
-  assert(DGE.getPendingEvent() === null && !DUI._fn.gatePendingEvent(), '面对已脱离宗门的僵尸 draft 事件，reopenPendingEvent/gatePendingEvent 必须自动自愈清空，严禁死锁');
+  assert(DGE.getPendingEvent() === null && !DUI._fn.gatePendingEvent(), '面对缺失 sectId 的旧档僵尸 draft 事件，reopenPendingEvent/gatePendingEvent 必须自动自愈清空，严禁死锁');
 
-  // 构造指向已不存在 NPC 的僵尸 npc_visit 事件
+  // 构造 !p.sectId 下的僵尸 desperate_siege / tourney / ultimatum / gate_defense
+  DGE.setPendingEvent('desperate_siege', { atkSectId: dSect2.id, defSectId: dSect1.id, regionId: dSect1.regionId, targetTile: 0 });
+  DUI.reopenPendingEvent();
+  assert(DGE.getPendingEvent() === null, '无宗门状态下 desperate_siege 必须判定失效并自动清理');
+
+  // 构造指向已不存在 NPC 与已故 NPC 的僵尸 npc_visit 事件
   DGE.setPendingEvent('npc_visit', { npcId: 'npc_ghost_missing_999', visitType: 'gift_talk' });
   DUI.reopenPendingEvent();
   assert(DGE.getPendingEvent() === null && !DUI._fn.gatePendingEvent(), '面对无效 NPC 的僵尸 npc_visit 事件必须自动自愈清空');
+  const deadVisitNpc = draftState.npcs.find(n => n.alive !== false && !n.isDead);
+  const origDeadFlag = deadVisitNpc.alive;
+  deadVisitNpc.alive = false;
+  DGE.setPendingEvent('npc_visit', { npcId: deadVisitNpc.id, visitType: 'outing', foeId: null });
+  DUI.reopenPendingEvent();
+  assert(DGE.getPendingEvent() === null, '面对已故 NPC 的 npc_visit 事件必须自动自愈清空');
+  deadVisitNpc.alive = origDeadFlag;
+
+  // 构造未知类型坏事件 & handleStepOutcome 异常/未能弹出后置自愈断言
+  DGE.setPendingEvent('unknown_corrupt_event', { foo: 'bar' });
+  DUI.reopenPendingEvent();
+  assert(DGE.getPendingEvent() === null && !DUI._fn.gatePendingEvent(), '面对未知类型坏事件必须自动自愈清空');
+  DGE.setPendingEvent('npc_visit', { npcId: deadVisitNpc.id, visitType: 'outing', foeId: null });
+  DUI.handleStepOutcome({ interrupted: true, reason: 'npc_visit', npcVisitEvent: { npcId: 'npc_ghost_missing_999', visitType: 'outing', foeId: null } });
+  assert(DGE.getPendingEvent() === null, 'handleStepOutcome 未能实际打开弹窗时必须触发后置自愈清空 pendingEvent');
+
+  // 校验读档自动清洗（死亡态残留 pendingEvent 与脏宗门事件）
+  draftState.player.alive = false;
+  DGE.setPendingEvent('npc_visit', { npcId: deadVisitNpc.id, visitType: 'outing', foeId: null });
+  DGE.saveToStorage();
+  assert(DGE.loadFromStorage() === true && DGE.getPendingEvent() === null, '读档检测到死亡态残留 pendingEvent 时必须自动清洗');
+  draftState.player.alive = true;
+  dp.sectId = null; dp.role = '散修';
+  DGE.setPendingEvent('sect_draft', { atkSectId: dSect1.id, defSectId: dSect2.id });
+  DGE.saveToStorage();
+  assert(DGE.loadFromStorage() === true && DGE.getPendingEvent() === null, '读档检测到无宗门残留宗门事件时必须自动清洗');
+
+  // 8m. 全量 show*Modal 最小真实载荷冒烟断言 + 根字号挂载 + 应急清理按钮
+  const evModalEl = dVM.win.document.getElementById('event-modal');
+  const evBodyEl = dVM.win.document.getElementById('event-modal-body');
+  const mState = DGE.getState();
+  const mp = mState.player;
+  mp.alive = true; mp.sectId = dSect1.id; mp.role = '弟子';
+  const liveNpc1 = mState.npcs.find(n => n.alive !== false && !n.isDead && n.id !== deadVisitNpc.id) || deadVisitNpc;
+  const liveNpc2 = mState.npcs.find(n => n.alive !== false && !n.isDead && n.id !== liveNpc1.id) || liveNpc1;
+  const dummyBattleRes = {
+    attackerIsPlayer: true, defenderIsPlayer: false,
+    atkBase: 100, defBase: 80, atkRoll: '1.00', defRoll: '1.00',
+    atkFinal: 120, defFinal: 80, summary: '冒烟切磋胜出'
+  };
+  const assertModalOpens = (label, fnCall) => {
+    DUI.closeModal('event-modal', true);
+    evBodyEl.innerHTML = '';
+    fnCall();
+    assert(evModalEl.classList.contains('open') && evBodyEl.innerHTML.trim().length > 0, `${label} 未能成功打开 #event-modal`);
+  };
+  assertModalOpens('showAdventureModal', () => DUI._fn.showAdventureModal({ title: '秘谷灵泉', desc: '发现灵泉', choices: [{ label: '汲取灵气' }] }));
+  assertModalOpens('showSecretConflictModal', () => DUI._fn.showSecretConflictModal({ layerIdx: 0, visitor: liveNpc1, regionId: mp.regionId, tileIndex: 0 }));
+  assertModalOpens('showConfrontationModal', () => DUI._fn.showConfrontationModal({ hostileSectName: dSect2.name, pursuer: liveNpc1, desc: '讨仇', battleRes: dummyBattleRes }));
+  assertModalOpens('showBattleModal', () => DUI._fn.showBattleModal('冒烟战报', liveNpc1, dummyBattleRes, false));
+  assertModalOpens('showWealthAmbushModal', () => DUI._fn.showWealthAmbushModal({ robber: liveNpc1, greed: 30 }));
+  assertModalOpens('showSectDraftModal', () => DUI._fn.showSectDraftModal({ atkSect: dSect1, defSect: dSect2, enemySect: dSect2, vanguard: liveNpc1, tileIdx: 0, inSeclusion: false }));
+  assertModalOpens('showSectTournamentModal(fighter)', () => DUI._fn.showSectTournamentModal({ mode: 'fighter', opponent: liveNpc1 }));
+  assertModalOpens('showSectTournamentModal(host)', () => DUI._fn.showSectTournamentModal({ mode: 'host', sectName: dSect1.name, candidates: [liveNpc1], seedCost: 100 }));
+  assertModalOpens('showMinorTribulationModal', () => DUI._fn.showMinorTribulationModal({ realmIndex: 4, isGreat: false, year: mState.year, costStones: 500 }));
+  assertModalOpens('showBountyModal', () => DUI._fn.showBountyModal({ hunter: liveNpc1, sectName: dSect2.name, doubleCost: 200 }));
+  assertModalOpens('showHaremJealousyModal', () => DUI._fn.showHaremJealousyModal({ spouseA: liveNpc1, spouseB: liveNpc2, pacifyCost: 100 }));
+  assertModalOpens('showAiSurrenderModal', () => DUI._fn.showAiSurrenderModal({ sect: dSect2, npcId: liveNpc1.id, playerPow: 999, jointPower: 100, defenderCount: 2 }));
+  assertModalOpens('showDesperateSiegeModal', () => DUI._fn.showDesperateSiegeModal({ atkSect: dSect2, defSect: dSect1, regionId: dSect1.regionId, targetTile: 0, atkPow: 500, defPow: 100 }));
+  assertModalOpens('showSectUltimatumModal', () => DUI._fn.showSectUltimatumModal({ killerSectId: dSect1.id, victimSectId: dSect2.id, victimSectName: dSect2.name, killerId: liveNpc1.id, killerName: liveNpc1.name, victimName: liveNpc2.name, victimRole: '长老' }));
+  assertModalOpens('showGateDefenseModal', () => DUI._fn.showGateDefenseModal({ ownSectId: dSect1.id, hostileSectId: dSect2.id, pursuerId: liveNpc1.id, regionId: dSect1.regionId, tileIndex: dSect1.homeTileIndex, fineAmount: 200, isHomeGate: true }));
+  assertModalOpens('showProactiveMasterModal', () => DUI._fn.showProactiveMasterModal({ master: liveNpc1 }));
+  assertModalOpens('showProactiveApprenticeModal', () => DUI._fn.showProactiveApprenticeModal({ candidate: liveNpc1 }));
+  assertModalOpens('showNpcVisitModal(outing,foeId=null)', () => {
+    DGE.setPendingEvent('npc_visit', { npcId: liveNpc1.id, visitType: 'outing', foeId: null });
+    DUI.reopenPendingEvent();
+  });
+  assertModalOpens('showNpcVisitModal(rescue)', () => DUI._fn.showNpcVisitModal({ npc: liveNpc1, visitType: 'rescue', foe: liveNpc2 }));
+  DUI.forceClearPendingEvent();
+  assert(DGE.getPendingEvent() === null, 'forceClearPendingEvent 必须清空 pendingEvent');
+
+  // 根字号挂载与桌面/手机缩放校验
+  const rootEl = dVM.win.document.documentElement;
+  dVM.win.innerWidth = 1280;
+  DUI.setFontScale('md');
+  assert(rootEl.getAttribute('data-font') === 'md' && rootEl.style.getPropertyValue('--ui-scale') === '1.0', '桌面 md 字号挂载异常');
+  DUI.setFontScale('lg');
+  assert(rootEl.getAttribute('data-font') === 'lg' && rootEl.style.getPropertyValue('--ui-scale') === '1.12', '桌面 lg 字号挂载异常');
+  DUI.setFontScale('xl');
+  assert(rootEl.getAttribute('data-font') === 'xl' && rootEl.style.getPropertyValue('--ui-scale') === '1.24', '桌面 xl 字号挂载异常');
+  dVM.win.innerWidth = 375;
+  DUI.setFontScale('md');
+  assert(rootEl.style.getPropertyValue('--ui-scale') === '1.04', '手机 md 字号挂载异常');
+  DUI.setFontScale('lg');
+  assert(rootEl.style.getPropertyValue('--ui-scale') === '1.12', '手机 lg 字号挂载异常');
+  DUI.setFontScale('xl');
+  assert(rootEl.style.getPropertyValue('--ui-scale') === '1.20', '手机 xl 字号挂载异常');
+  dVM.win.innerWidth = 1280;
+  DUI.setFontScale('md');
 
   // 测试 UI 新弹窗/二级页签在无头 VM 下全数零异常渲染
   DUI.openSettingsModal();
+  assert(dVM.win.document.getElementById('settings-modal-body').innerHTML.includes('forceClearPendingEvent'), '设置弹窗必须包含应急清理按钮');
   DUI.setFontScale('lg');
   DUI.setFontScale('md');
   DUI.openBagModal();

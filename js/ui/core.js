@@ -63,7 +63,7 @@ window.GameUI = (() => {
     FONT_LABELS: { md: '字·标准', lg: '字·偏大', xl: '字·特大' },
     SUN_ICON_SVG: '<svg class="ui-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
     MOON_ICON_SVG: '<svg class="ui-icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
-    SAFE_READONLY_ONCLICK_RE: /^GameUI\.(switch|selectTile|jumpToTile|focusPlayerTile|setLogFilter|toggleLogMajorOnly|setChronicleRegion|setRankingRegion|setRankingSort|openRegionRankings|setTileNpcPage|setSectPage|setRoguePage|setMarketSubTab|setSectSubTab|setSectMemberSort|setSectMemberFilter|onSectMemberSearch|setBagFilter|setTileFactionFilter|toggleFactionGroup|toggleExpandFactionGroup|openModal|closeModal|openNpcModal|goBackNpcModal|setNpcModalTab|openPlayerBioModal|openClanFamilyModal|openSectInspect|openMemorialModal|openChildInfoModal|openBagModal|openSaveSlotsModal|openSettingsModal|openWarHistoryModal|switchWarHistoryTab|openWarReportArchiveModal|openBattleHistoryModal|onShowWarReportByIdx|onReplayBattleLog|toggleMobileSheet|closeMobileSheets|openMobileAction|reopenPendingEvent|cycleFontScale|setFontScale|toggleTheme|goBackEventModal|onExportSave|onIntelSearch|showHallOfFameModal)/,
+    SAFE_READONLY_ONCLICK_RE: /^GameUI\.(switch|selectTile|jumpToTile|focusPlayerTile|setLogFilter|toggleLogMajorOnly|setChronicleRegion|setRankingRegion|setRankingSort|openRegionRankings|setTileNpcPage|setSectPage|setRoguePage|setMarketSubTab|setSectSubTab|setSectMemberSort|setSectMemberFilter|onSectMemberSearch|setBagFilter|setTileFactionFilter|toggleFactionGroup|toggleExpandFactionGroup|openModal|closeModal|openNpcModal|goBackNpcModal|setNpcModalTab|openPlayerBioModal|openClanFamilyModal|openSectInspect|openMemorialModal|openChildInfoModal|openBagModal|openSaveSlotsModal|openSettingsModal|openWarHistoryModal|switchWarHistoryTab|openWarReportArchiveModal|openBattleHistoryModal|onShowWarReportByIdx|onReplayBattleLog|toggleMobileSheet|closeMobileSheets|openMobileAction|reopenPendingEvent|cycleFontScale|setFontScale|toggleTheme|goBackEventModal|onExportSave|onIntelSearch|showHallOfFameModal|startNewReincarnation|openCreateCharModal|confirmCreateChar|openHeirSelectionModal|onConfirmHeir|forceClearPendingEvent)/,
     LINK_STOPLIST: new Set(['散修', '掌门', '长老', '弟子', '圣子', '宗门', '大能', '修士', '前辈', '道友', '太上长老', '太上老祖', '天劫', '心魔', '秘境', '坊市', '传送阵', '天机分楼']),
     cachedLookupSig: '',
     cachedLookupData: null
@@ -77,7 +77,14 @@ window.GameUI = (() => {
   function applyFontScale(scale) {
     const s = (scale === 'lg' || scale === 'xl') ? scale : 'md';
     ui.fontScale = s;
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 1024;
+    const scaleMap = isMobile
+      ? { md: '1.04', lg: '1.12', xl: '1.20' }
+      : { md: '1.0', lg: '1.12', xl: '1.24' };
     document.documentElement.setAttribute('data-font', s);
+    if (document.documentElement.style && document.documentElement.style.setProperty) {
+      document.documentElement.style.setProperty('--ui-scale', scaleMap[s]);
+    }
     const label = ui.FONT_LABELS[s];
     const b1 = document.getElementById('font-scale-btn');
     const b2 = document.getElementById('title-font-btn');
@@ -365,7 +372,7 @@ window.GameUI = (() => {
     if (dockYearBtn) dockYearBtn.disabled = !isAlive || hasPending;
     if (dockSecludeBtn) dockSecludeBtn.disabled = !isAlive || hasPending;
 
-    if (!hasPending) return;
+    if (!hasPending || !isAlive) return;
     for (const root of lockRoots) {
       const btns = root.querySelectorAll('button[onclick]');
       for (const b of btns) {
@@ -430,16 +437,23 @@ window.GameUI = (() => {
       if (id === 'event-modal') updateEventModalBackBtn();
     }
   }
+  function forceCloseAllOpenModals() {
+    if (typeof document !== 'undefined' && document.querySelectorAll) {
+      document.querySelectorAll('.modal-backdrop.open').forEach(mel => mel.classList.remove('open'));
+    }
+    ['gameover-modal', 'event-modal', 'npc-modal', 'bag-modal', 'save-slots-modal', 'settings-modal', 'create-char-modal'].forEach(mid => {
+      const mel = document.getElementById(mid);
+      if (mel) mel.classList.remove('open');
+    });
+  }
+
   function resetModalAndPendingUiState() {
     ui.modalReturnStack = [];
     ui.eventModalShowingPending = false;
     ui.currentEventModalKind = null;
     ui.npcModalHistory = [];
     ui.mobileSheet = null;
-    ['gameover-modal', 'event-modal', 'npc-modal', 'bag-modal', 'save-slots-modal', 'settings-modal', 'create-char-modal'].forEach(mid => {
-      const mel = document.getElementById(mid);
-      if (mel) mel.classList.remove('open');
-    });
+    forceCloseAllOpenModals();
     updateEventModalBackBtn();
     const s = GameEngine.getState();
     if (s && s.player && s.player.alive) renderPendingEventBanner();
@@ -496,7 +510,7 @@ window.GameUI = (() => {
     const sect = npc.sectId ? GameEngine.getSect(npc.sectId) : null;
     const regCfg = npc.regionId ? GameEngine.getRegionConfig(npc.regionId) : null;
     const origin = sect ? `来自【${renderSectLink(sect)}】` : `${regCfg ? `【${GameUtils.escapeHtml(regCfg.name)}】` : ''}在野散修`;
-    return `${link}<span class="muted-note" style="font-size:11px;">（${origin}）</span>`;
+    return `${link}<span class="muted-note" style="font-size:0.8462rem;">（${origin}）</span>`;
   }
 
   function renderEntityIdLink(id, fallbackText = '无') {
@@ -603,8 +617,8 @@ window.GameUI = (() => {
           <strong style="color:var(--crimson-text);">此宗门已于九州浩劫中烟消云散</strong>
           <div class="detail-desc" style="margin-top:4px;">昔日驻地：${rCfg ? rCfg.name : '未知大洲'} · 规模：${sect.tierName}（${sect.styleLabel}）</div>
         </div>
-        <p style="font-size:12.5px; color:var(--text-secondary); margin-bottom:10px;">${GameUtils.escapeHtml(sect.desc || '')}</p>
-        <div style="font-weight:600; color:var(--gold-bright); font-size:12.5px; margin-bottom:5px;">九州史载残卷</div>
+        <p style="font-size:0.9615rem; color:var(--text-secondary); margin-bottom:10px;">${GameUtils.escapeHtml(sect.desc || '')}</p>
+        <div style="font-weight:600; color:var(--gold-bright); font-size:0.9615rem; margin-bottom:5px;">九州史载残卷</div>
         ${relatedChronicles.length === 0 ? '<div class="muted-note">编年史中暂无该宗残余记载。</div>' : relatedChronicles.map(c => `<div class="bio-item"><span class="log-year">[天元 ${c.year} 年]</span>${linkifyNarrativeText(c.text)}</div>`).join('')}
       `);
       return;
@@ -635,14 +649,14 @@ window.GameUI = (() => {
     showEventModal(`故人碑志 · ${mem.name}`, `
       <div class="soft-box" style="margin-bottom:10px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
-          <strong style="font-family:var(--font-serif); font-size:15px; color:var(--text-primary);">${GameUtils.escapeHtml(mem.name)}${renderGenderBadge(mem)}</strong>
+          <strong style="font-family:var(--font-serif); font-size:1.1538rem; color:var(--text-primary);">${GameUtils.escapeHtml(mem.name)}${renderGenderBadge(mem)}</strong>
           <span class="tag tag-danger">已故 · 天元 ${mem.deathYear} 年陨落（寿 ${mem.age} 岁）</span>
         </div>
-        <div style="font-size:12px; color:var(--text-secondary); margin-top:6px;">
+        <div style="font-size:0.9231rem; color:var(--text-secondary); margin-top:6px;">
           生前所属：<strong>${(() => { const ms = mem.sectName ? GameEngine.findSectByName(mem.sectName) : null; return ms ? renderSectLink(ms) : GameUtils.escapeHtml(mem.sectName); })()}</strong>（${GameUtils.escapeHtml(mem.role)}） ｜ 最高境界：<strong style="color:var(--gold-bright);">${GameUtils.escapeHtml(mem.realmText)}</strong> ｜ 灵根：<strong style="color:${getRootColor(mem.rootTier)};">${GameUtils.escapeHtml(mem.rootName)}</strong>
         </div>
       </div>
-      <div style="font-weight:600; color:var(--gold-bright); font-size:12.5px; margin-bottom:5px;">生平残卷</div>
+      <div style="font-weight:600; color:var(--gold-bright); font-size:0.9615rem; margin-bottom:5px;">生平残卷</div>
       <div class="bio-list" style="max-height:240px; overflow-y:auto;">
         ${bio.length === 0 ? '<div class="muted-note">生前未留下显赫纪事。</div>' : bio.map(b => `<div class="bio-item"><span class="log-year">[第${b.year}年]</span>${linkifyNarrativeText(b.text)}</div>`).join('')}
       </div>
@@ -689,6 +703,6 @@ window.GameUI = (() => {
   // ================= 标题界面 & 多槽位存档管理 =================
 
   Object.assign(UI, { cycleFontScale, setFontScale, toggleTheme, goBackEventModal, openModal, closeModal, renderNpcInspectLink, openSectInspect, openMemorialModal, openChildInfoModal, goBackNpcModal });
-  Object.assign(fn, { applyFontScale, initFontScale, applyThemeAttr, hexToRgbTuple, getSectTileWashRgb, getSectDayGradientCss, initTheme, updateThemeButtons, getReadableColor, getRootColor, triggerModalFx, renderGenderBadge, isReadonlyOnclick, hasPendingEvent, applyPendingEventWriteLock, renderPendingEventBanner, gatePendingEvent, resetModalAndPendingUiState, pushModalReturnAnchor, updateEventModalBackBtn, renderPlayerLink, renderSectLink, renderLocationLink, renderNpcInlineLink, renderEntityIdLink, getEntityLookup, linkifyNarrativeText, showEventModal });
+  Object.assign(fn, { applyFontScale, initFontScale, applyThemeAttr, hexToRgbTuple, getSectTileWashRgb, getSectDayGradientCss, initTheme, updateThemeButtons, getReadableColor, getRootColor, triggerModalFx, renderGenderBadge, isReadonlyOnclick, hasPendingEvent, applyPendingEventWriteLock, renderPendingEventBanner, gatePendingEvent, forceCloseAllOpenModals, resetModalAndPendingUiState, pushModalReturnAnchor, updateEventModalBackBtn, renderPlayerLink, renderSectLink, renderLocationLink, renderNpcInlineLink, renderEntityIdLink, getEntityLookup, linkifyNarrativeText, showEventModal });
   return UI;
 })();

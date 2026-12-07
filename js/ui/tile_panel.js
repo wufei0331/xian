@@ -41,7 +41,7 @@
     return `
       <div class="npc-card${ui.focusedNpcId === npc.id ? ' is-focused' : ''}" data-npc-id="${npc.id}" onclick="GameUI.openNpcModal('${npc.id}')">
         <div class="npc-card-top">
-          <span class="npc-card-name">${GameUtils.escapeHtml(npc.name)}${fn.renderGenderBadge(npc)}${relTag ? ` <span class="tag tag-gold" style="font-size:10px; padding:0 4px;">${relTag}</span>` : ''}</span>
+          <span class="npc-card-name">${GameUtils.escapeHtml(npc.name)}${fn.renderGenderBadge(npc)}${relTag ? ` <span class="tag tag-gold" style="font-size:0.7692rem; padding:0 4px;">${relTag}</span>` : ''}</span>
           <span class="role-badge ${roleClass}">${npc.role}</span>
         </div>
         <div class="npc-card-info"><span>${vis.realmText}</span><span>${vis.statsVisible ? `战力：${vis.powerText}` : `神识：<b style="color:${dsTagColor}">${ds.verdictText}</b>`}</span></div>
@@ -51,9 +51,9 @@
           </span>
           <span style="color:${sameLoc ? 'var(--jade-text)' : 'var(--text-muted)'}">${sameLoc ? '同格可互动' : fn.renderLocationLink(npc.regionId, npc.tileIndex, tName, npc.id)}</span>
         </div>
-        <div style="font-size:10.5px; color:var(--text-secondary); margin-top:2px;">身份：${npcSect ? fn.renderSectLink(npcSect) : '<span style="color:var(--cyan-text);">散修</span>'}</div>
-        ${npc.formerSectTitle ? `<div style="font-size:10.5px; color:var(--amber-text); margin-top:2px;">${npc.formerSectTitle}</div>` : ''}
-        ${showLocInfo ? `<div style="font-size:10.5px; color:var(--text-muted); margin-top:2px;">位于：${fn.renderLocationLink(npc.regionId, npc.tileIndex, `${rName} · ${tName}`, npc.id)}</div>` : ''}
+        <div style="font-size:0.8077rem; color:var(--text-secondary); margin-top:2px;">身份：${npcSect ? fn.renderSectLink(npcSect) : '<span style="color:var(--cyan-text);">散修</span>'}</div>
+        ${npc.formerSectTitle ? `<div style="font-size:0.8077rem; color:var(--amber-text); margin-top:2px;">${npc.formerSectTitle}</div>` : ''}
+        ${showLocInfo ? `<div style="font-size:0.8077rem; color:var(--text-muted); margin-top:2px;">位于：${fn.renderLocationLink(npc.regionId, npc.tileIndex, `${rName} · ${tName}`, npc.id)}</div>` : ''}
       </div>
     `;
   }
@@ -147,7 +147,7 @@
     const expsOnTile = GameEngine.getExpeditionsAt(rId, idx);
     const legionsBannerHtml = expsOnTile.length > 0 ? `
       <div class="soft-box soft-box-danger" style="margin-bottom:9px;">
-        <strong style="color:var(--crimson-text); font-size:12px;">军团动态 (${expsOnTile.length} 支)</strong>
+        <strong style="color:var(--crimson-text); font-size:0.9231rem;">军团动态 (${expsOnTile.length} 支)</strong>
         ${expsOnTile.map(exp => {
           const eSect = GameEngine.getSect(exp.sectId);
           const tTile = GameEngine.getTile(exp.regionId, exp.targetTile);
@@ -156,7 +156,7 @@
           const modeLabel = exp.mission === 'defend' ? '协防' : (exp.mission === 'retreat' ? '撤军中' : (exp.mission === 'transfer' ? '移防中' : '远征'));
           const siegeTag = exp.siege ? ` <span class="tag tag-danger">围城破阵 余${exp.siege.yearsLeft}/${exp.siege.totalYears}年</span>` : '';
           const canRecall = Boolean(p.alive && p.sectId === exp.sectId && (p.role === '掌门' || p.role === '长老' || p.role === '太上长老') && exp.mission !== 'retreat');
-          return `<div class="muted-note" style="margin-top:3px;">• ${eSect ? fn.renderSectLink(eSect) : '宗门'}【${modeLabel}】· 统帅 ${ldLink}（共 ${exp.memberIds.length + (exp.leaderId ? 1 : 0) + (exp.hasPlayer ? 1 : 0)} 人 · 战力 ${GameUtils.formatNumber(pow)}）→ ${tTile ? fn.renderLocationLink(exp.regionId, exp.targetTile, tTile.name) : ''}${siegeTag}${canRecall ? ` <button class="btn btn-sm btn-warn" style="padding:1px 6px; font-size:10.5px; margin-left:4px;" onclick="GameUI.onRecallExpedition('${exp.id}')">下令撤军</button>` : ''}</div>`;
+          return `<div class="muted-note" style="margin-top:3px;">• ${eSect ? fn.renderSectLink(eSect) : '宗门'}【${modeLabel}】· 统帅 ${ldLink}（共 ${exp.memberIds.length + (exp.leaderId ? 1 : 0) + (exp.hasPlayer ? 1 : 0)} 人 · 战力 ${GameUtils.formatNumber(pow)}）→ ${tTile ? fn.renderLocationLink(exp.regionId, exp.targetTile, tTile.name) : ''}${siegeTag}${canRecall ? ` <button class="btn btn-sm btn-warn" style="padding:1px 6px; font-size:0.8077rem; margin-left:4px;" onclick="GameUI.onRecallExpedition('${exp.id}')">下令撤军</button>` : ''}</div>`;
         }).join('')}
       </div>
     ` : '';
@@ -292,7 +292,7 @@
       const playerTopCardHtml = isHere ? `
         <div class="npc-card is-focused" style="border-color:var(--jade-border); background:var(--jade-bg); cursor:pointer;" onclick="GameUI.openPlayerBioModal()">
           <div class="npc-card-top">
-            <span class="npc-card-name" style="color:var(--jade-text);">${GameUtils.escapeHtml(p.name)}${fn.renderGenderBadge(p)} <span class="tag tag-jade" style="font-size:10px; padding:0 4px;">主角 · 本尊</span></span>
+            <span class="npc-card-name" style="color:var(--jade-text);">${GameUtils.escapeHtml(p.name)}${fn.renderGenderBadge(p)} <span class="tag tag-jade" style="font-size:0.7692rem; padding:0 4px;">主角 · 本尊</span></span>
             <span class="role-badge role-leader">${GameUtils.escapeHtml(p.role || '散修')}</span>
           </div>
           <div class="npc-card-info"><span>${GameUtils.formatRealm(p.realmIndex, p.subStage)}</span><span>战力：${GameUtils.formatNumber(GameEngine.calcCombatPower(p))}</span></div>
@@ -313,7 +313,7 @@
               <div class="faction-group">
                 <div class="faction-group-head" onclick="GameUI.toggleFactionGroup('${g.key}', ${isCollapsed ? 'false' : 'true'})">
                   <span style="color:${g.color};">${isCollapsed ? '▶' : '▼'} ${GameUtils.escapeHtml(g.label)}</span>
-                  <span class="tag" style="font-size:10.5px;">${headCount} 人</span>
+                  <span class="tag" style="font-size:0.8077rem;">${headCount} 人</span>
                 </div>
                 ${isCollapsed ? '' : `
                   <div class="faction-group-body">
@@ -808,11 +808,11 @@
         <div class="soft-box soft-box-cyan" style="margin-bottom:10px;">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
             <strong style="color:var(--cyan-text);">修士底细情报库 ${atTianji ? '' : '(需移动至此地购买)'}</strong>
-            <input class="input-field" style="width:170px; padding:4px 8px; font-size:12px;" type="text" placeholder="搜修士姓名/宗门..." value="${GameUtils.escapeHtml(ui.intelSearchQuery)}" oninput="GameUI.onIntelSearch(this.value)" />
+            <input class="input-field" style="width:170px; padding:4px 8px; font-size:0.9231rem;" type="text" placeholder="搜修士姓名/宗门..." value="${GameUtils.escapeHtml(ui.intelSearchQuery)}" oninput="GameUI.onIntelSearch(this.value)" />
           </div>
           <div class="intel-select-list" id="intel-select-list">${renderIntelRowsHtml()}</div>
         </div>
-        <div style="font-size:12px; color:var(--gold-bright); font-weight:600; margin-bottom:5px;">宗门宏观情报购买</div>
+        <div style="font-size:0.9231rem; color:var(--gold-bright); font-weight:600; margin-bottom:5px;">宗门宏观情报购买</div>
         <div class="intel-select-list" style="max-height:130px;">
           ${lockedSects.length === 0 ? '<div class="muted-note">天下全部宗门底蕴已被你尽数掌握！</div>' : lockedSects.map(sc => {
             const cost = GameEngine.getSectIntelCost(sc);
@@ -1031,7 +1031,7 @@
       <div class="soft-box soft-box-cyan" style="margin-top:8px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
           <div>
-            <strong style="color:var(--cyan-text); font-size:12px;">${tileArrInfo.level > 0 ? `${GameUtils.escapeHtml(tileArrTypeMeta.name)} Lv.${tileArrInfo.level}/${tileArrInfo.maxLevel}` : '领地守御法阵（未修筑）'}</strong>
+            <strong style="color:var(--cyan-text); font-size:0.9231rem;">${tileArrInfo.level > 0 ? `${GameUtils.escapeHtml(tileArrTypeMeta.name)} Lv.${tileArrInfo.level}/${tileArrInfo.maxLevel}` : '领地守御法阵（未修筑）'}</strong>
             <div class="muted-note" style="margin-top:2px;">${tileArrInfo.level > 0 ? `防守倍率 ×${GameEngine.getTileArrayMultiplier(tile, GameEngine.getSect(p.sectId)).toFixed(2)} · ${GameUtils.escapeHtml(tileArrTypeMeta.desc)}` : '择一法阵修筑于此领地（建造后升级沿用阵型）'}</div>
           </div>
           <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">

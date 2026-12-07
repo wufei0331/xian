@@ -73,7 +73,9 @@ window.GameEngine = (() => {
       ctx.state.pendingEvent = null;
       ctx.state.pendingWarReport = null;
       ctx.state.pendingWarReportQueue = [];
+      const hadPendingBefore = Boolean(ctx.state.pendingEvent);
       migrateSaveState(ctx.state);
+      if (hadPendingBefore && !ctx.state.pendingEvent) saveToStorage();
       ctx.historySnapshots = ctx.historySnapshots.filter(h => h.year <= ctx.state.year);
       rebuildSpatialIndex();
       saveToStorage();
@@ -922,7 +924,7 @@ window.GameEngine = (() => {
         rootName: p.spiritRoot ? p.spiritRoot.subtypeName : '未知灵根',
         realmIndex: p.realmIndex,
         realmText: GameUtils.formatRealm(p.realmIndex, p.subStage),
-        maxPower: Math.max(p.peakCombatPower || 0, calcCombatPower(p)),
+        maxPower: Math.max(p.peakCombatPower || 0, GE.calcCombatPower(p)),
         sectName: sect ? sect.name : '散修',
         age: p.age,
         year: ctx.state ? ctx.state.year : 1,
@@ -937,6 +939,87 @@ window.GameEngine = (() => {
       if (list.length > 20) list.length = 20;
       localStorage.setItem(GameConfig.HALL_OF_FAME_KEY, JSON.stringify(list));
     } catch (_) {}
+  }
+
+  function isPendingEventValid(targetState, pe) {
+    if (!targetState || !targetState.player || !targetState.player.alive || !pe || typeof pe !== 'object' || !pe.type) return false;
+    const p = targetState.player;
+    const pl = pe.payload || {};
+    const findSect = (id) => (id ? (targetState.sects || []).find(s => s.id === id) || null : null);
+    const findNpc = (id) => (id ? ((targetState.npcs || []).find(n => n.id === id) || (targetState.rogueNpcs || []).find(n => n.id === id) || null) : null);
+    const isNpcOk = (id) => {
+      const n = findNpc(id);
+      return Boolean(n && n.alive !== false && !n.isDead);
+    };
+    switch (pe.type) {
+      case 'adventure':
+        return Boolean(pl.adv && pl.adv.title && Array.isArray(pl.adv.choices));
+      case 'ambush':
+        return isNpcOk(pl.robberId);
+      case 'draft':
+      case 'sect_draft': {
+        if (!p.sectId) return false;
+        const pSect = findSect(p.sectId);
+        if (!pSect || !pSect.alive) return false;
+        if (pl.sectId && pl.sectId !== p.sectId) return false;
+        if (pl.atkSectId && pl.defSectId && p.sectId !== pl.atkSectId && p.sectId !== pl.defSectId) return false;
+        if (pl.enemySectId) {
+          const es = findSect(pl.enemySectId);
+          if (!es || !es.alive) return false;
+        }
+        return true;
+      }
+      case 'desperate_siege': {
+        if (!p.sectId) return false;
+        const pSect = findSect(p.sectId);
+        const a = findSect(pl.atkSectId);
+        const d = findSect(pl.defSectId || p.sectId);
+        return Boolean(pSect && pSect.alive && a && a.alive && d && d.alive && p.sectId === d.id);
+      }
+      case 'ai_surrender': {
+        const ts = findSect(pl.sectId);
+        return Boolean(ts && ts.alive);
+      }
+      case 'tourney':
+      case 'sect_tournament': {
+        if (!p.sectId) return false;
+        const ts = findSect(p.sectId);
+        if (!ts || !ts.alive) return false;
+        if (pl.sectId && pl.sectId !== p.sectId) return false;
+        if (pl.mode !== 'host' && !isNpcOk(pl.opponentId)) return false;
+        return true;
+      }
+      case 'bounty':
+        return isNpcOk(pl.hunterId);
+      case 'secret_conflict':
+        return !pl.visitorId || isNpcOk(pl.visitorId);
+      case 'ultimatum':
+      case 'sect_ultimatum': {
+        if (!p.sectId) return false;
+        const pSect = findSect(p.sectId);
+        const ks = findSect(pl.killerSectId || p.sectId);
+        const vs = findSect(pl.victimSectId);
+        return Boolean(pSect && pSect.alive && ks && ks.alive && vs && vs.alive && ks.id === p.sectId);
+      }
+      case 'gate_defense': {
+        if (!p.sectId) return false;
+        const pSect = findSect(p.sectId);
+        const os = findSect(pl.ownSectId || p.sectId);
+        return Boolean(pSect && pSect.alive && os && os.alive && os.id === p.sectId && isNpcOk(pl.pursuerId));
+      }
+      case 'proactive_master':
+        return isNpcOk(pl.masterId);
+      case 'proactive_apprentice':
+        return isNpcOk(pl.candidateId);
+      case 'npc_visit':
+        return isNpcOk(pl.npcId);
+      case 'tribulation':
+        return true;
+      case 'harem_jealousy':
+        return isNpcOk(pl.spouseAId) && isNpcOk(pl.spouseBId);
+      default:
+        return false;
+    }
   }
 
   function migrateSaveState(loadedState) {
@@ -1041,6 +1124,12 @@ window.GameEngine = (() => {
     }
     target.lastDeathReport = target.lastDeathReport || null;
     if (target.pendingEvent === undefined) target.pendingEvent = null;
+    if (!p.alive || (target.pendingEvent && !isPendingEventValid(target, target.pendingEvent))) {
+      target.pendingEvent = null;
+    }
+    if ((!p.alive || !p.sectId) && target.pendingUltimatum) {
+      target.pendingUltimatum = null;
+    }
     target.memorialArchive = target.memorialArchive && typeof target.memorialArchive === 'object' ? target.memorialArchive : {};
     target.lastUsurpYearByRegion = target.lastUsurpYearByRegion && typeof target.lastUsurpYearByRegion === 'object' ? target.lastUsurpYearByRegion : {};
     for (const s of (target.sects || [])) {
@@ -1142,7 +1231,9 @@ window.GameEngine = (() => {
       if (!parsed || !parsed.state || !parsed.state.player || !parsed.state.regionConfigs) return false;
       ctx.state = parsed.state; GameUtils.syncIdSeq(parsed.idSeq || 1000);
       ctx.historySnapshots = [];
+      const hadPendingBefore = Boolean(ctx.state.pendingEvent);
       migrateSaveState(ctx.state);
+      if (hadPendingBefore && !ctx.state.pendingEvent) saveToStorage();
       rebuildSpatialIndex();
       return true;
     } catch (_) { return false; }
@@ -1171,7 +1262,9 @@ window.GameEngine = (() => {
       if (!parsed || !parsed.state || !parsed.state.regionConfigs) return { ok: false, msg: '槽位存档版本不兼容或已损坏。' };
       ctx.state = parsed.state; GameUtils.syncIdSeq(parsed.idSeq || 1000);
       ctx.historySnapshots = [];
+      const hadPendingBefore = Boolean(ctx.state.pendingEvent);
       migrateSaveState(ctx.state);
+      if (hadPendingBefore && !ctx.state.pendingEvent) saveToStorage();
       rebuildSpatialIndex(); saveToStorage();
       return { ok: true, msg: `已读取槽位 ${slotNum}（${ctx.state.player.name} · 天元 ${ctx.state.year} 年）！` };
     } catch (e) { return { ok: false, msg: `读取失败：${e.message}` }; }
@@ -1206,7 +1299,9 @@ window.GameEngine = (() => {
       }
       ctx.state = loadedState; GameUtils.syncIdSeq(parsed.idSeq || 1000);
       ctx.historySnapshots = [];
+      const hadPendingBefore = Boolean(ctx.state.pendingEvent);
       migrateSaveState(ctx.state);
+      if (hadPendingBefore && !ctx.state.pendingEvent) saveToStorage();
       rebuildSpatialIndex(); saveToStorage();
       return { ok: true, msg: `成功导入存档（天元 ${ctx.state.year} 年 · ${ctx.state.player.name}）！` };
     } catch (err) { return { ok: false, msg: `JSON 解析失败：${err.message}` }; }
@@ -1216,6 +1311,6 @@ window.GameEngine = (() => {
 
 
   Object.assign(GE, { rewindYears, getAvailableRewindCount, rebuildSpatialIndex, getNpcsAtLocation, rollRegionConfigs, getRegionConfigs, getRegionConfig, getRegionTiles, getTile, getNeighborIndices, getManhattanDistance, getTravelYears, isSameLocation, createSpiritRoot, setPendingEvent, getPendingEvent, clearPendingEvent, pushWarReport, popNextPendingWarReport, addLog, getEntityDisplayName, getPlayerArchivedRelations, cleanupDeadEntityRefs, getAllSpouseIds, isSpouseOf, isKinOrMentorBetween, getNpcById, leavePlayerExpedition, travelPlayer, getCrossRegionCost, teleportPlayer, pruneForStorage, getNpcMemorial, findNpcMemorialByName, findSectByName, saveToStorage, getLastStorageError, getHallOfFame, inscribeHallOfFame, migrateSaveState, loadFromStorage, getAutoSaveMeta, saveToSlot, loadFromSlot, deleteSlot, getSaveSlotsMeta, exportSaveJson, importSaveJson, getState });
-  Object.assign(fn, { recordHistorySnapshot, recordDeathReport, spatialKey, buildManhattanPath, getRandomRogueLocation, addBiography, addChronicle, registerKnownName, ensureArchivedRelations, applyKarmaOnKill, syncCompanionsToPlayer, safeSetStorage, makeSavePayload });
+  Object.assign(fn, { recordHistorySnapshot, recordDeathReport, spatialKey, buildManhattanPath, getRandomRogueLocation, addBiography, addChronicle, registerKnownName, ensureArchivedRelations, applyKarmaOnKill, syncCompanionsToPlayer, safeSetStorage, makeSavePayload, isPendingEventValid });
   return GE;
 })();
